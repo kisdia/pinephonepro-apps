@@ -1378,39 +1378,54 @@ class CameraWindow(Adw.ApplicationWindow):
 
     def _inhibit_screensaver(self) -> None:
         """Keep the display awake and prevent screensaver lock while camera is active."""
-        if self._cleaned_up or self._inhibit_cookie > 0 or self._ss_cookie > 0:
+        if self._cleaned_up:
             return
         app = self.get_application()
-        if app is not None:
+        if self._inhibit_cookie == 0 and app is not None and self.get_realized():
             try:
                 cookie = int(
                     app.inhibit(
-                        self if self.get_realized() else None,
+                        self,
                         Gtk.ApplicationInhibitFlags.IDLE,
                         "Camera viewfinder active",
                     )
                 )
                 if cookie > 0:
                     self._inhibit_cookie = cookie
-                    return
             except Exception:
                 pass
-        try:
-            bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
-            res = bus.call_sync(
-                "org.freedesktop.ScreenSaver",
-                "/org/freedesktop/ScreenSaver",
-                "org.freedesktop.ScreenSaver",
-                "Inhibit",
-                GLib.Variant("(ss)", (APP_ID, "Camera viewfinder active")),
-                GLib.VariantType("(u)"),
-                Gio.DBusCallFlags.NONE,
-                1500,
-                None,
-            )
-            self._ss_cookie = int(res.unpack()[0])
-        except Exception:
-            self._ss_cookie = 0
+        if self._ss_cookie == 0:
+            try:
+                bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+                res = bus.call_sync(
+                    "org.gnome.SessionManager",
+                    "/org/gnome/SessionManager",
+                    "org.gnome.SessionManager",
+                    "Inhibit",
+                    GLib.Variant("(susu)", (APP_ID, 0, "Camera viewfinder active", 8)),
+                    GLib.VariantType("(u)"),
+                    Gio.DBusCallFlags.NONE,
+                    1500,
+                    None,
+                )
+                self._ss_cookie = int(res.unpack()[0])
+            except Exception:
+                try:
+                    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+                    res = bus.call_sync(
+                        "org.freedesktop.ScreenSaver",
+                        "/org/freedesktop/ScreenSaver",
+                        "org.freedesktop.ScreenSaver",
+                        "Inhibit",
+                        GLib.Variant("(ss)", (APP_ID, "Camera viewfinder active")),
+                        GLib.VariantType("(u)"),
+                        Gio.DBusCallFlags.NONE,
+                        1500,
+                        None,
+                    )
+                    self._ss_cookie = int(res.unpack()[0])
+                except Exception:
+                    self._ss_cookie = 0
 
     def _uninhibit_screensaver(self) -> None:
         """Release idle/screensaver inhibition."""
@@ -1426,10 +1441,10 @@ class CameraWindow(Adw.ApplicationWindow):
             try:
                 bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
                 bus.call_sync(
-                    "org.freedesktop.ScreenSaver",
-                    "/org/freedesktop/ScreenSaver",
-                    "org.freedesktop.ScreenSaver",
-                    "UnInhibit",
+                    "org.gnome.SessionManager",
+                    "/org/gnome/SessionManager",
+                    "org.gnome.SessionManager",
+                    "Uninhibit",
                     GLib.Variant("(u)", (self._ss_cookie,)),
                     None,
                     Gio.DBusCallFlags.NONE,
@@ -1437,7 +1452,21 @@ class CameraWindow(Adw.ApplicationWindow):
                     None,
                 )
             except Exception:
-                pass
+                try:
+                    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+                    bus.call_sync(
+                        "org.freedesktop.ScreenSaver",
+                        "/org/freedesktop/ScreenSaver",
+                        "org.freedesktop.ScreenSaver",
+                        "UnInhibit",
+                        GLib.Variant("(u)", (self._ss_cookie,)),
+                        None,
+                        Gio.DBusCallFlags.NONE,
+                        1500,
+                        None,
+                    )
+                except Exception:
+                    pass
             self._ss_cookie = 0
 
     def _on_window_active_changed(self, *_args) -> None:

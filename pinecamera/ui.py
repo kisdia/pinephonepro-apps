@@ -12,6 +12,7 @@ from typing import Optional
 
 import cairo
 import gi
+import numpy as np
 from PIL import Image
 
 gi.require_version("Gtk", "4.0")
@@ -26,6 +27,7 @@ from .hardware import (
     CameraInfo,
     FlashController,
     FocusController,
+    FrontExposureHelper,
     OrientationMonitor,
     discover_cameras,
     play_shutter_sound,
@@ -250,6 +252,7 @@ class CameraWindow(Adw.ApplicationWindow):
         self._watchdog_timer_id: Optional[int] = None
         self._countdown_timer_id: Optional[int] = None
         self._pause_timer_id: Optional[int] = None
+        self._ae_timer_id: Optional[int] = None
         self._viewfinder_paused = False
         self._cleaned_up = False
         self._watchdog_recoveries = 0
@@ -264,11 +267,13 @@ class CameraWindow(Adw.ApplicationWindow):
         self._paintable_inv_handler_id: Optional[int] = None
         self._active_paintable: Optional[object] = None
 
+        self.front_ae = FrontExposureHelper()
         self.pipeline = CameraPipeline(
             flash=self.flash,
             focus=self.focus,
             on_paintable=self._on_pipeline_paintable,
             on_error=self._on_pipeline_error,
+            on_stream_active=self._on_pipeline_stream_active,
         )
 
         self.orient_monitor = OrientationMonitor(on_change=self._on_sensor_orientation_changed)
@@ -290,6 +295,7 @@ class CameraWindow(Adw.ApplicationWindow):
             self._activate_camera(0)
             self._qr_timer_id = GLib.timeout_add(1200, self._poll_qr_scan)
             self._watchdog_timer_id = GLib.timeout_add(3500, self._check_preview_health)
+            self._ae_timer_id = GLib.timeout_add(600, self._poll_front_ae)
         else:
             self._show_toast("No cameras detected. Check PipeWire / libcamera.")
 
@@ -762,6 +768,18 @@ class CameraWindow(Adw.ApplicationWindow):
         self.res_dropdown.set_selected(selected_idx)
         self._suppress_res_signal = False
 
+        if self._active_paintable and self._paintable_inv_handler_id is not None:
+            try:
+                self._active_paintable.disconnect(self._paintable_inv_handler_id)
+            except Exception:
+                pass
+            self._paintable_inv_handler_id = None
+            self._active_paintable = None
+        self.picture.set_paintable(None)
+
+        if cam.facing == "front":
+            self.front_ae.reset()
+
         self.pipeline.set_zoom(1.0)
         self.zoom_btn.set_label("1.0×")
         self._watchdog_recoveries = 0
@@ -770,6 +788,39 @@ class CameraWindow(Adw.ApplicationWindow):
             resolution=cam.default_resolution,
             device_orientation=self._effective_auto_device_orientation(),
         )
+
+    def _on_pipeline_stream_active(self, cam: CameraInfo) -> None:
+        if cam.facing != "front" or self._cleaned_up:
+            return
+        time.sleep(0.30)
+        if not self._cleaned_up and self.pipeline.camera and self.pipeline.camera.facing == "front":
+            self.front_ae.apply(cam)
+
+    def _poll_front_ae(self) -> bool:
+        if (
+            self._cleaned_up
+            or self._viewfinder_paused
+            or self._capture_busy
+            or self.pipeline.is_recording
+            or not self.cameras
+        ):
+            return True
+        cam = self.cameras[self.camera_index]
+        if cam.facing != "front":
+            return True
+        frame = self.pipeline.get_latest_frame_now()
+        if not frame:
+            return True
+        rgb_bytes, _w, _h, _ts = frame
+        if not rgb_bytes:
+            return True
+        mean_luma = float(np.frombuffer(rgb_bytes, dtype=np.uint8)[::64].mean())
+
+        def _adjust() -> None:
+            self.front_ae.step_from_luma(cam, mean_luma)
+
+        threading.Thread(target=_adjust, daemon=True).start()
+        return True
 
     def _on_pipeline_paintable(self, paintable: object) -> None:
         def _bind() -> bool:
@@ -1368,7 +1419,7 @@ class CameraWindow(Adw.ApplicationWindow):
             return
         self._cleaned_up = True
 
-        for attr in ("_qr_timer_id", "_rec_timer_id", "_watchdog_timer_id", "_countdown_timer_id", "_pause_timer_id"):
+        for attr in ("_qr_timer_id", "_rec_timer_id", "_watchdog_timer_id", "_countdown_timer_id", "_pause_timer_id", "_ae_timer_id"):
             tid = getattr(self, attr, None)
             if tid is not None:
                 try:

@@ -46,11 +46,13 @@ class CameraPipeline:
         focus: FocusController,
         on_paintable: Optional[Callable[[object], None]] = None,
         on_error: Optional[Callable[[str], None]] = None,
+        on_stream_active: Optional[Callable[[CameraInfo], None]] = None,
     ) -> None:
         self.flash = flash
         self.focus = focus
         self.on_paintable = on_paintable
         self.on_error = on_error
+        self.on_stream_active = on_stream_active
 
         self._lock = threading.RLock()
         self._op_lock = threading.Lock()
@@ -264,13 +266,19 @@ class CameraPipeline:
         self._bus_watch_id = bus.connect("message", self._on_bus_message, pipe, launched_gen)
         if async_play and GLib.MainContext.default().is_owner():
             def _play() -> None:
+                started_cam: Optional[CameraInfo] = None
                 with self._lock:
                     if self._pipeline is pipe and self._op_gen == launched_gen:
                         pipe.set_state(Gst.State.PLAYING)
+                        started_cam = self.camera
+                if started_cam is not None and self.on_stream_active:
+                    self.on_stream_active(started_cam)
 
             threading.Thread(target=_play, daemon=True).start()
         else:
             pipe.set_state(Gst.State.PLAYING)
+            if self.camera is not None and self.on_stream_active:
+                self.on_stream_active(self.camera)
 
     def _on_bus_message(self, _bus: Gst.Bus, msg: Gst.Message, owner_pipe: Gst.Pipeline, launched_gen: int) -> None:
         if self._pipeline is not owner_pipe or self._op_gen != launched_gen:
@@ -548,6 +556,8 @@ class CameraPipeline:
                         appsink = still_pipe.get_by_name("s")
                         bus = still_pipe.get_bus()
                         still_pipe.set_state(Gst.State.PLAYING)
+                        if self.on_stream_active:
+                            threading.Thread(target=self.on_stream_active, args=(cam,), daemon=True).start()
 
                         target_frames = 2
                         got = 0

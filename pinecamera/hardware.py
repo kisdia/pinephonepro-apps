@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import atexit
 import glob
+import json
 import os
 import re
 import shutil
 import subprocess
 import threading
+import time
 from dataclasses import dataclass, field
 from typing import Callable, Optional
 
@@ -29,7 +31,7 @@ FLASH_BRIGHTNESS_PATH = "/sys/class/leds/white:flash/brightness"
 SHUTTER_SOUND_PATH = "/usr/share/sounds/freedesktop/stereo/camera-shutter.oga"
 
 REAR_RESOLUTIONS = ["1280x720", "1600x1200", "1920x1080", "2048x1536"]
-FRONT_RESOLUTIONS = ["1280x720", "1600x1200", "1920x1080", "2048x1536", "3200x2400"]
+FRONT_RESOLUTIONS = ["1280x720", "1600x1200", "1920x1080", "2048x1536"]
 
 VALID_ORIENTATIONS = {"normal", "left-up", "right-up", "bottom-up"}
 RAW_FLIP_METHODS = {
@@ -58,6 +60,7 @@ class CameraInfo:
     default_resolution: str = "1280x720"
     has_flash: bool = False
     has_focus: bool = False
+    node_id: Optional[int] = None
 
     def flip_method(
         self,
@@ -82,13 +85,13 @@ class CameraInfo:
         # PinePhone Pro sensors (imx258 rear, ov8858 front) are mounted at sensor_rotation=90
         if self.sensor_rotation == 90:
             if eff == "normal":
-                return "upper-right-diagonal" if mirrored else "clockwise"
+                return "upper-right-diagonal" if mirrored else "counterclockwise"
             if eff == "left-up":
-                return "horizontal-flip" if mirrored else "none"
-            if eff == "right-up":
                 return "vertical-flip" if mirrored else "rotate-180"
+            if eff == "right-up":
+                return "horizontal-flip" if mirrored else "none"
             if eff == "bottom-up":
-                return "upper-left-diagonal" if mirrored else "counterclockwise"
+                return "upper-left-diagonal" if mirrored else "clockwise"
 
         # Generic fallback for non-90 sensors
         if eff == "left-up":
@@ -156,68 +159,205 @@ class OrientationMonitor:
         self._proxy = None
 
 
-def discover_cameras() -> list[CameraInfo]:
-    """Discover libcamera cameras exposed via PipeWire Gst.DeviceMonitor."""
+def _build_camera_info(
+    node_name: str,
+    cam_path: str,
+    sensor: str,
+    location: str,
+    rotation: int,
+    node_id: Optional[int] = None,
+) -> CameraInfo:
+    if location == "front" or "ov8858" in sensor.lower() or "36" in cam_path:
+        facing = "front"
+        label = "Front Camera"
+        resolutions = list(FRONT_RESOLUTIONS)
+        has_flash = False
+        has_focus = False
+    else:
+        facing = "rear"
+        label = "Rear Camera"
+        resolutions = list(REAR_RESOLUTIONS)
+        has_flash = os.path.exists(FLASH_BRIGHTNESS_PATH)
+        has_focus = FocusController.find_lens_subdev() is not None
+
+    return CameraInfo(
+        node_name=node_name,
+        camera_path=cam_path,
+        label=label,
+        facing=facing,
+        sensor=sensor,
+        sensor_rotation=rotation,
+        supported_resolutions=resolutions,
+        default_resolution="1280x720",
+        has_flash=has_flash,
+        has_focus=has_focus,
+        node_id=node_id,
+    )
+
+
+def _discover_via_pw_dump() -> list[CameraInfo]:
+    """Query PipeWire directly via pw-dump without initializing libcamera in-process."""
+    if not shutil.which("pw-dump"):
+        return []
+    try:
+        out = subprocess.check_output(["pw-dump"], text=True, timeout=3.0)
+        objs = json.loads(out)
+    except Exception:
+        return []
+
     cameras: list[CameraInfo] = []
-    mon = Gst.DeviceMonitor.new()
-    mon.add_filter("Video/Source", None)
-    if mon.start():
+    for obj in objs:
+        props = (obj.get("info") or {}).get("props") or {}
+        if props.get("media.class") != "Video/Source":
+            continue
+        node_name = str(props.get("node.name") or "")
+        dev_api = str(props.get("device.api") or "")
+        if dev_api != "libcamera" and "libcamera" not in node_name:
+            continue
+        location = str(props.get("api.libcamera.location") or "").lower()
+        cam_path = str(props.get("api.libcamera.path") or "")
+        sensor = str(
+            props.get("device.product.name")
+            or props.get("node.nick")
+            or props.get("node.description")
+            or "camera"
+        )
         try:
-            for dev in mon.get_devices():
-                props = dev.get_properties()
-                if not props:
-                    continue
-                node_name = props.get_string("node.name") or ""
-                dev_api = props.get_string("device.api") or ""
-                if dev_api != "libcamera" and "libcamera" not in node_name:
-                    continue
+            rotation = int(props.get("api.libcamera.rotation") or 90)
+        except (TypeError, ValueError):
+            rotation = 90
+        raw_id = obj.get("id")
+        node_id = int(raw_id) if isinstance(raw_id, int) else None
+        cameras.append(_build_camera_info(node_name, cam_path, sensor, location, rotation, node_id))
+    return cameras
 
-                location = (props.get_string("api.libcamera.location") or "").lower()
-                cam_path = props.get_string("api.libcamera.path") or ""
-                sensor = (
-                    props.get_string("device.product.name")
-                    or props.get_string("device.description")
-                    or "camera"
-                )
-                rot_str = props.get_string("api.libcamera.rotation") or "90"
-                try:
-                    rotation = int(rot_str)
-                except ValueError:
-                    rotation = 90
 
-                if location == "front" or "ov8858" in sensor.lower() or "36" in cam_path:
-                    facing = "front"
-                    label = "Front Camera"
-                    resolutions = list(FRONT_RESOLUTIONS)
-                    has_flash = False
-                    has_focus = False
-                else:
-                    facing = "rear"
-                    label = "Rear Camera"
-                    resolutions = list(REAR_RESOLUTIONS)
-                    has_flash = os.path.exists(FLASH_BRIGHTNESS_PATH)
-                    has_focus = FocusController.find_lens_subdev() is not None
-
-                cameras.append(
-                    CameraInfo(
-                        node_name=node_name,
-                        camera_path=cam_path,
-                        label=label,
-                        facing=facing,
-                        sensor=sensor,
-                        sensor_rotation=rotation,
-                        supported_resolutions=resolutions,
-                        default_resolution="1280x720",
-                        has_flash=has_flash,
-                        has_focus=has_focus,
+def discover_cameras() -> list[CameraInfo]:
+    """Discover libcamera cameras via PipeWire pw-dump (falling back to Gst.DeviceMonitor)."""
+    cameras = _discover_via_pw_dump()
+    if not cameras:
+        mon = Gst.DeviceMonitor.new()
+        mon.add_filter("Video/Source", None)
+        if mon.start():
+            try:
+                for dev in mon.get_devices():
+                    props = dev.get_properties()
+                    if not props:
+                        continue
+                    node_name = props.get_string("node.name") or ""
+                    dev_api = props.get_string("device.api") or ""
+                    if dev_api != "libcamera" and "libcamera" not in node_name:
+                        continue
+                    location = (props.get_string("api.libcamera.location") or "").lower()
+                    cam_path = props.get_string("api.libcamera.path") or ""
+                    sensor = (
+                        props.get_string("device.product.name")
+                        or props.get_string("device.description")
+                        or "camera"
                     )
-                )
-        finally:
-            mon.stop()
+                    rot_str = props.get_string("api.libcamera.rotation") or "90"
+                    try:
+                        rotation = int(rot_str)
+                    except ValueError:
+                        rotation = 90
+                    cameras.append(_build_camera_info(node_name, cam_path, sensor, location, rotation))
+            finally:
+                mon.stop()
 
     # Always order rear camera first
     cameras.sort(key=lambda c: 0 if c.facing == "rear" else 1)
     return cameras
+
+
+class FrontExposureHelper:
+    """PipeWire manual-exposure + software AE loop for ov8858 whose IPA defaults to min exposure."""
+
+    DEFAULT_EXPOSURE_US = 28000
+    DEFAULT_GAIN = 7.0
+    AE_ENABLE_PROP_ID = 16777217
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.exposure_us: int = self.DEFAULT_EXPOSURE_US
+        self.gain: float = self.DEFAULT_GAIN
+        self._node_id: Optional[int] = None
+        self._node_name: str = ""
+        self._ae_prop_id: int = self.AE_ENABLE_PROP_ID
+        self._last_applied_t: float = 0.0
+
+    def _resolve_node_id(self, cam: CameraInfo) -> Optional[int]:
+        if cam.node_id is not None and self._node_name == cam.node_name:
+            return cam.node_id
+        for discovered in _discover_via_pw_dump():
+            if discovered.node_name == cam.node_name and discovered.node_id is not None:
+                cam.node_id = discovered.node_id
+                self._node_name = cam.node_name
+                self._node_id = discovered.node_id
+                return self._node_id
+        if cam.node_id is not None:
+            self._node_name = cam.node_name
+            self._node_id = cam.node_id
+            return self._node_id
+        return None
+
+    def reset(self) -> None:
+        with self._lock:
+            self.exposure_us = self.DEFAULT_EXPOSURE_US
+            self.gain = self.DEFAULT_GAIN
+            self._last_applied_t = 0.0
+
+    def apply(self, cam: CameraInfo) -> bool:
+        """Disable libcamera's broken AE on ov8858 and push exposure/gain via PipeWire Props."""
+        if cam.facing != "front" or not shutil.which("pw-cli"):
+            return False
+        with self._lock:
+            nid = self._resolve_node_id(cam)
+            if nid is None:
+                return False
+            param = (
+                f"{{ {self._ae_prop_id}: false, "
+                f"exposure: {int(self.exposure_us)}, "
+                f"gain: {self.gain:.2f} }}"
+            )
+            try:
+                res = subprocess.run(
+                    ["pw-cli", "set-param", str(nid), "Props", param],
+                    capture_output=True,
+                    text=True,
+                    timeout=1.5,
+                    check=False,
+                )
+                if res.returncode == 0:
+                    self._last_applied_t = time.monotonic()
+                    return True
+            except Exception:
+                pass
+            return False
+
+    def step_from_luma(self, cam: CameraInfo, mean_luma: float) -> bool:
+        """Adjust ov8858 exposure/gain smoothly toward ~95 mean luma (0..255)."""
+        if cam.facing != "front":
+            return False
+        with self._lock:
+            old_exp = self.exposure_us
+            old_gain = self.gain
+            if mean_luma < 70.0:
+                ratio = min(2.2, 95.0 / max(mean_luma, 4.0))
+                if self.exposure_us < 33000:
+                    self.exposure_us = min(33000, int(round(self.exposure_us * ratio)))
+                else:
+                    self.gain = min(15.5, round(self.gain * (1.0 + 0.55 * (ratio - 1.0)), 2))
+            elif mean_luma > 130.0:
+                ratio = max(0.45, 95.0 / max(mean_luma, 1.0))
+                if self.gain > 1.2:
+                    self.gain = max(1.0, round(self.gain * ratio, 2))
+                else:
+                    self.exposure_us = max(500, int(round(self.exposure_us * ratio)))
+            changed = (abs(self.exposure_us - old_exp) >= 250) or (abs(self.gain - old_gain) >= 0.2)
+            stale = (time.monotonic() - self._last_applied_t) > 4.0
+        if changed or stale:
+            return self.apply(cam)
+        return False
 
 
 class FlashController:

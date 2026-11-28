@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=PineBrowse
+GenericName=Web Browser
+Comment=Lightweight, 5-tab capped WebKitGTK web browser for PinePhone Pro
+Exec=/usr/local/bin/pinebrowse %u
+Icon=org.pinephone.PineBrowse
+Terminal=false
+Categories=Network;WebBrowser;
+MimeType=text/html;text/xml;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;
+Keywords=browser;web;internet;pinephone;
+StartupNotify=true
+X-Purism-FormFactor=Workstation;Mobile;

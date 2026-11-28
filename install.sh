@@ -78,6 +78,13 @@ exec /usr/bin/python3 -m pinewhatsapp.main "\$@"
 EOF
 sudo chmod 0755 /usr/local/bin/pinewhatsapp
 
+sudo tee /usr/local/bin/pinebrowse > /dev/null << EOF
+#!/usr/bin/env bash
+export PYTHONPATH="$REPO_DIR\${PYTHONPATH:+:\$PYTHONPATH}"
+exec /usr/bin/python3 -m pinebrowse.main "\$@"
+EOF
+sudo chmod 0755 /usr/local/bin/pinebrowse
+
 # 2. Install GeoClue2, Polkit & NetworkManager hotspot forwarding permissions
 sudo install -m 0644 "$REPO_DIR/pinecamera/packaging/geoclue/pinecamera.conf" /etc/geoclue/conf.d/pinecamera.conf
 sudo install -m 0644 "$REPO_DIR/pinenav/packaging/geoclue/pinenav.conf" /etc/geoclue/conf.d/pinenav.conf
@@ -103,6 +110,7 @@ install -m 0644 "$REPO_DIR/pineide/packaging/org.pinephone.PineIDE.desktop" "$AP
 install -m 0644 "$REPO_DIR/pinemail/packaging/org.pinephone.PineMail.desktop" "$APP_DIR/"
 install -m 0644 "$REPO_DIR/pinecal/packaging/org.pinephone.PineCal.desktop" "$APP_DIR/"
 install -m 0644 "$REPO_DIR/pinewhatsapp/packaging/org.pinephone.PineWhatsApp.desktop" "$APP_DIR/"
+install -m 0644 "$REPO_DIR/pinebrowse/packaging/org.pinephone.PineBrowse.desktop" "$APP_DIR/"
 install -m 0644 "$REPO_DIR/pinecamera/packaging/org.pinephone.PineCamera.svg" "$ICON_DIR/"
 install -m 0644 "$REPO_DIR/pinenav/packaging/org.pinephone.PineNav.svg" "$ICON_DIR/"
 install -m 0644 "$REPO_DIR/pinecloud/packaging/org.pinephone.PineCloud.svg" "$ICON_DIR/"
@@ -113,6 +121,7 @@ install -m 0644 "$REPO_DIR/pineide/packaging/org.pinephone.PineIDE.svg" "$ICON_D
 install -m 0644 "$REPO_DIR/pinemail/packaging/org.pinephone.PineMail.svg" "$ICON_DIR/"
 install -m 0644 "$REPO_DIR/pinecal/packaging/org.pinephone.PineCal.svg" "$ICON_DIR/"
 install -m 0644 "$REPO_DIR/pinewhatsapp/packaging/org.pinephone.PineWhatsApp.svg" "$ICON_DIR/"
+install -m 0644 "$REPO_DIR/pinebrowse/packaging/org.pinephone.PineBrowse.svg" "$ICON_DIR/"
 install -m 0644 "$REPO_DIR/wallpapers/"*.jpg "$WALLPAPER_DIR/"
 
 if command -v gsettings >/dev/null 2>&1; then
@@ -127,4 +136,10 @@ fi
 update-desktop-database "$APP_DIR" 2>/dev/null || true
 gtk-update-icon-cache -f "${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor" 2>/dev/null || true
 
-echo "Done! Launch with 'pinecamera', 'pinenav', 'pinecloud', 'pinetalk', 'pinenet', 'pinetube', 'pineide', 'pinemail', 'pinecal', or 'pinewhatsapp' (or via the app grid)."
+if command -v gio >/dev/null 2>&1; then
+  gio mime x-scheme-handler/http org.pinephone.PineBrowse.desktop || true
+  gio mime x-scheme-handler/https org.pinephone.PineBrowse.desktop || true
+  gio mime text/html org.pinephone.PineBrowse.desktop || true
+fi
+
+echo "Done! Launch with 'pinecamera', 'pinenav', 'pinecloud', 'pinetalk', 'pinenet', 'pinetube', 'pineide', 'pinemail', 'pinecal', 'pinewhatsapp', or 'pinebrowse' (or via the app grid)."

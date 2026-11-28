@@ -21,24 +21,42 @@ Step-by-step instructions to provision a fresh **Pine64 PinePhone Pro** running 
 
 ## 2. Remove Competing Stock Apps & Apply System Tuning
 
-Remove heavy/conflicting stock apps while keeping shared libraries installed:
+Remove heavy/conflicting stock apps (including Firefox ESR, replaced by `PineBrowse`) while keeping shared libraries installed:
 
 ```bash
 sudo apt-mark manual gir1.2-shumate-1.0 libshumate-1.0-1 libshumate-common gstreamer1.0-gtk4
-sudo apt purge -y ppp-camera gnome-maps gnome-snapshot megapixels || true
+sudo apt purge -y ppp-camera gnome-maps gnome-snapshot megapixels firefox-esr firefox-esr-mobile-config webext-ublock-origin-firefox || true
 ```
 
-Apply the recommended PinePhone Pro responsiveness & 4 GB RAM protections (detailed further in [`SETUP_AND_TUNING.md`](SETUP_AND_TUNING.md)):
+Apply the recommended PinePhone Pro responsiveness, thermal, boot & 4 GB RAM protections (detailed further in [`SETUP_AND_TUNING.md`](SETUP_AND_TUNING.md)):
 
 ```bash
-# A53/A72 schedutil CPU governor across reboots
+# A53/A72 schedutil CPU governor + 2000 us rate limit across reboots
 sudo tee /etc/tmpfiles.d/cpufreq-schedutil.conf > /dev/null <<'EOF'
 w /sys/devices/system/cpu/cpufreq/policy0/scaling_governor - - - - schedutil
 w /sys/devices/system/cpu/cpufreq/policy4/scaling_governor - - - - schedutil
+w /sys/devices/system/cpu/cpufreq/policy0/schedutil/rate_limit_us - - - - 2000
+w /sys/devices/system/cpu/cpufreq/policy4/schedutil/rate_limit_us - - - - 2000
 EOF
 sudo systemd-tmpfiles --create /etc/tmpfiles.d/cpufreq-schedutil.conf
 
-# Compressed ZRAM swap (up to 75% RAM, lzo-rle)
+# Smooth power_allocator thermal policy + MGLRU 1000ms working-set protection
+sudo tee /etc/tmpfiles.d/pinephonepro-thermal-vm.conf > /dev/null <<'EOF'
+w /sys/class/thermal/thermal_zone0/policy - - - - power_allocator
+w /sys/class/thermal/thermal_zone1/policy - - - - power_allocator
+w /sys/class/thermal/thermal_zone2/policy - - - - power_allocator
+w /sys/kernel/mm/lru_gen/min_ttl_ms - - - - 1000
+EOF
+sudo systemd-tmpfiles --create /etc/tmpfiles.d/pinephonepro-thermal-vm.conf
+
+# Quiet kernel console (loglevel=3) + default entry (6.18-rockchip once installed)
+sudo tee /etc/u-boot-menu/conf.d/99-pinephonepro.conf > /dev/null <<'EOF'
+U_BOOT_DEFAULT="l0"
+U_BOOT_PARAMETERS="consoleblank=0 loglevel=3 ro quiet splash plymouth.ignore-serial-consoles vt.global_cursor_default=0 reboot=panic_warm"
+EOF
+sudo u-boot-update
+
+# Compressed ZRAM swap + eMMC dirty-page & quiet printk sysctls
 sudo apt install -y systemd-zram-generator earlyoom
 sudo tee /etc/systemd/zram-generator.conf > /dev/null <<'EOF'
 [zram0]
@@ -48,10 +66,24 @@ EOF
 sudo tee /etc/sysctl.d/99-pinephonepro-zram.conf > /dev/null <<'EOF'
 vm.page-cluster = 0
 vm.swappiness = 100
+vm.dirty_background_ratio = 5
+vm.dirty_ratio = 10
+vm.vfs_cache_pressure = 50
+kernel.printk = 3 4 1 3
 EOF
 sudo sysctl --system
 sudo systemctl daemon-reload
 sudo systemctl start systemd-zram-setup@zram0.service
+
+# Socket-activate Docker (if installed), stop wait-online & fwupd auto-start
+sudo systemctl disable --now NetworkManager-wait-online.service
+sudo systemctl disable --now fwupd-refresh.timer || true
+sudo systemctl stop fwupd.service fwupd-refresh.service 2>/dev/null || true
+sudo systemctl mask fwupd.service fwupd-refresh.service
+if systemctl list-unit-files docker.service >/dev/null 2>&1; then
+  sudo systemctl disable --now docker.service containerd.service
+  sudo systemctl enable --now docker.socket
+fi
 
 # EarlyOOM protection (protects Phosh, PipeWire, and cellular modem daemons)
 sudo tee /etc/default/earlyoom > /dev/null <<'EOF'
@@ -68,7 +100,7 @@ RuntimeMaxUse=32M
 EOF
 sudo systemctl restart systemd-journald
 
-# Disable background gnome-software daemon (saves ~150-250 MB RAM)
+# Disable background gnome-software, Evolution alarm/calendar & unused desktop session daemons
 mkdir -p ~/.config/autostart
 cat > ~/.config/autostart/org.gnome.Software.desktop <<'EOF'
 [Desktop Entry]
@@ -76,6 +108,26 @@ Type=Application
 Name=Software
 Hidden=true
 EOF
+cat > ~/.config/autostart/org.gnome.Evolution-alarm-notify.desktop <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Evolution Alarm Notify
+Hidden=true
+EOF
+for u in \
+  org.gnome.SettingsDaemon.Smartcard.service \
+  org.gnome.SettingsDaemon.PrintNotifications.service \
+  org.gnome.SettingsDaemon.Wacom.service \
+  org.gnome.SettingsDaemon.Sharing.service \
+  org.gnome.SettingsDaemon.Color.service \
+  gvfs-afc-volume-monitor.service \
+  gvfs-gphoto2-volume-monitor.service \
+  gvfs-goa-volume-monitor.service \
+  evolution-calendar-factory.service \
+  evolution-source-registry.service; do
+  systemctl --user stop "$u" 2>/dev/null || true
+  systemctl --user mask "$u"
+done
 ```
 
 ---
@@ -110,7 +162,8 @@ chmod +x install.sh
 
 What `./install.sh` sets up automatically:
 1. Installs CLI wrappers in `/usr/local/bin/`:
-   - `pinecamera`, `pinenav`, `pinecloud`, `pinetalk`, `pinenet`, `pinetube`, `pineide`, `pinemail`, `pinecal`, `pinewhatsapp`
+   - `pinecamera`, `pinenav`, `pinecloud`, `pinetalk`, `pinenet`, `pinetube`, `pineide`, `pinemail`, `pinecal`, `pinewhatsapp`, `pinebrowse`
+2. Registers `PineBrowse` (`org.pinephone.PineBrowse.desktop`) as the default web browser (`http`/`https`/`html`).
 2. Installs GeoClue2 exact-accuracy configs (`/etc/geoclue/conf.d/pinecamera.conf`, `pinenav.conf`) and Polkit GPS rules (`/etc/polkit-1/rules.d/50-pinenav-gps.rules`).
 3. Installs NetworkManager Polkit rules (`/etc/polkit-1/rules.d/51-pinenet-network.rules`) and Docker-compatible hotspot NAT forwarding (`/etc/NetworkManager/dispatcher.d/90-hotspot-docker-forward`).
 4. Installs `.desktop` entries into `~/.local/share/applications/` and scalable `.svg` icons into `~/.local/share/icons/hicolor/scalable/apps/`.
@@ -149,6 +202,7 @@ gsettings set sm.puri.phosh enable-suspend true
 | **PineMail** | `pinemail` | Pick a provider preset (Gmail/Fastmail/Outlook/iCloud/Proton Bridge/Custom IMAP+SMTP), enter credentials or App Password, tap **Test & Save Account**. |
 | **PineCal** | `pinecal` | Automatically pre-fills the Nextcloud URL from PineCloud if already configured; open menu -> **Nextcloud & Calendars** and enter your Nextcloud username + App Password (`/.well-known/caldav`). Local offline events work without an account. |
 | **PineWhatsApp** | `pinewhatsapp` | On first launch, scan the WhatsApp Web QR code with your primary phone (`WhatsApp -> Linked Devices -> Link a Device`) or tap **Link with phone number**. Tap the top-left Back arrow inside Mobile Fit mode to return from a chat to the chat list. |
+| **PineBrowse** | `pinebrowse` | Ready immediately as the default browser; capped at 5 simultaneous tabs (`1/5`–`5/5` drawer) with built-in ad/tracker blocking and mobile User-Agent by default. |
 
 ---
 

@@ -67,6 +67,11 @@ Lightweight GTK4 + Libadwaita + WebKitGTK 6.0 WhatsApp Web client tailored for t
 - Injected **Mobile Fit** responsive CSS + Back-to-Chats HeaderBar toggle so chat lists and threads fit portrait screens cleanly without hiding the QR / phone-number linking screen
 - Native unread count subtitle, Phosh notifications, per-prompt camera/mic WebRTC permissions, `~/Downloads` attachment saving, and external link dispatch to default browser
 
+### 10. PineBrowse (`org.pinephone.PineBrowse`)
+Fast, lightweight GTK4 + Libadwaita + WebKitGTK 6.0 mobile browser built as the Firefox replacement for 4 GB RAM hardware:
+- **Hard 5-Tab Cap (`MAX_TABS = 5`)**: enforces at most 5 simultaneous WebViews (`1/5`–`5/5` tab drawer) with conservative `DOCUMENT_VIEWER` cache model and `MemoryPressureSettings` (384 MB ceiling)
+- Built-in WebKit `UserContentFilterStore` ad/tracker blocker (`doubleclick.net`, `googlesyndication.com`, analytics, telemetry), Mobile UA default (with Desktop toggle), Find in Page, Bookmarks, and click-to-play media (`media-playback-requires-user-gesture=True`)
+
 ## Documentation & Kernel Patches
 
 - **New Phone Deployment Guide**: [`DEPLOYMENT.md`](DEPLOYMENT.md) — complete step-by-step setup instructions for flashing/provisioning a fresh Mobian Trixie PinePhone Pro from scratch.
@@ -93,4 +98,4 @@ chmod +x install.sh
 ./install.sh
 ```
 
-Then launch `PineCamera`, `PineNav`, `Nextcloud`, `Nextcloud Talk`, `VPN & Hotspot`, `PineTube`, `PineIDE`, `PineMail`, `PineCal`, or `PineWhatsApp` from Phosh or via CLI (`pinecamera`, `pinenav`, `pinecloud`, `pinetalk`, `pinenet`, `pinetube`, `pineide`, `pinemail`, `pinecal`, `pinewhatsapp`). See [`DEPLOYMENT.md`](DEPLOYMENT.md) for a full new-phone walkthrough.
+Then launch `PineCamera`, `PineNav`, `Nextcloud`, `Nextcloud Talk`, `VPN & Hotspot`, `PineTube`, `PineIDE`, `PineMail`, `PineCal`, `PineWhatsApp`, or `PineBrowse` from Phosh or via CLI (`pinecamera`, `pinenav`, `pinecloud`, `pinetalk`, `pinenet`, `pinetube`, `pineide`, `pinemail`, `pinecal`, `pinewhatsapp`, `pinebrowse`). See [`DEPLOYMENT.md`](DEPLOYMENT.md) for a full new-phone walkthrough.

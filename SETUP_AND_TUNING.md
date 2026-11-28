@@ -8,30 +8,32 @@ Complete reproducible documentation of all OS cleanups, system tuning, permissio
 
 ## 1. Remove Duplicate / Problematic Preinstalled Apps
 
-Remove competing stock camera/map apps while marking shared runtime libraries manual so `apt autoremove` does not break custom apps:
+Remove competing stock camera/map/browser apps (replacing Firefox ESR with lightweight `PineBrowse`) while marking shared runtime libraries manual so `apt autoremove` does not break custom apps:
 
 ```bash
 sudo apt-mark manual gir1.2-shumate-1.0 libshumate-1.0-1 libshumate-common gstreamer1.0-gtk4
-sudo apt purge -y ppp-camera gnome-maps gnome-snapshot megapixels || true
+sudo apt purge -y ppp-camera gnome-maps gnome-snapshot megapixels firefox-esr firefox-esr-mobile-config webext-ublock-origin-firefox || true
 ```
 
 ---
 
-## 2. System Performance, Memory & Log Tuning
+## 2. System Performance, Memory, Thermal & Boot Tuning
 
-### 2.1 CPU Frequency Governor (`schedutil`)
-Switch both big.LITTLE clusters (`policy0` A53 cores & `policy4` A72 cores) to `schedutil` across boots:
+### 2.1 CPU Frequency Governor (`schedutil`) & `rate_limit_us`
+Switch both big.LITTLE clusters (`policy0` A53 cores & `policy4` A72 cores) to `schedutil` with a `2000` µs rate limit across boots to curb spurious wake-up clock bouncing and preserve thermal headroom:
 
 ```bash
 sudo tee /etc/tmpfiles.d/cpufreq-schedutil.conf > /dev/null <<'EOF'
 w /sys/devices/system/cpu/cpufreq/policy0/scaling_governor - - - - schedutil
 w /sys/devices/system/cpu/cpufreq/policy4/scaling_governor - - - - schedutil
+w /sys/devices/system/cpu/cpufreq/policy0/schedutil/rate_limit_us - - - - 2000
+w /sys/devices/system/cpu/cpufreq/policy4/schedutil/rate_limit_us - - - - 2000
 EOF
 sudo systemd-tmpfiles --create /etc/tmpfiles.d/cpufreq-schedutil.conf
 ```
 
-### 2.2 Compressed ZRAM Swap + Kernel VM Sysctls
-Configure `systemd-zram-generator` (`lzo-rle`, up to 75% RAM / 4 GiB) and zero-readahead zram sysctls:
+### 2.2 Compressed ZRAM Swap, VM Writeback & Console Verbosity Sysctls
+Configure `systemd-zram-generator` (`lzo-rle`, up to 75% RAM / 4 GiB), lower eMMC dirty-page writeback thresholds (`dirty_background_ratio=5`, `dirty_ratio=10`) to prevent UI stalls, keep inode/dentry caches longer (`vfs_cache_pressure=50`), and quiet runtime kernel printk verbosity:
 
 ```bash
 sudo apt install -y systemd-zram-generator
@@ -44,6 +46,10 @@ EOF
 sudo tee /etc/sysctl.d/99-pinephonepro-zram.conf > /dev/null <<'EOF'
 vm.page-cluster = 0
 vm.swappiness = 100
+vm.dirty_background_ratio = 5
+vm.dirty_ratio = 10
+vm.vfs_cache_pressure = 50
+kernel.printk = 3 4 1 3
 EOF
 sudo sysctl --system
 sudo systemctl daemon-reload
@@ -74,7 +80,8 @@ EOF
 sudo systemctl restart systemd-journald
 ```
 
-### 2.5 Disable Background `gnome-software` Autostart (Saves ~150–250 MB Idle RAM)
+### 2.5 Disable Unused Autostart & Session Daemons (Saves RAM & Wakeups)
+Disable `gnome-software` and Evolution alarm/calendar background daemons (keep `evolution-addressbook-factory` for Contacts/`gnome-calls`), plus unused desktop `gsd-*` / `gvfs-*` monitors:
 
 ```bash
 mkdir -p ~/.config/autostart
@@ -84,6 +91,59 @@ Type=Application
 Name=Software
 Hidden=true
 EOF
+
+cat > ~/.config/autostart/org.gnome.Evolution-alarm-notify.desktop <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Evolution Alarm Notify
+Hidden=true
+EOF
+
+for u in \
+  org.gnome.SettingsDaemon.Smartcard.service \
+  org.gnome.SettingsDaemon.PrintNotifications.service \
+  org.gnome.SettingsDaemon.Wacom.service \
+  org.gnome.SettingsDaemon.Sharing.service \
+  org.gnome.SettingsDaemon.Color.service \
+  gvfs-afc-volume-monitor.service \
+  gvfs-gphoto2-volume-monitor.service \
+  gvfs-goa-volume-monitor.service \
+  evolution-calendar-factory.service \
+  evolution-source-registry.service; do
+  systemctl --user stop "$u" 2>/dev/null || true
+  systemctl --user mask "$u"
+done
+```
+
+### 2.6 Socket-Activate Docker & Remove Slow Boot/Idle Services
+Start Docker on demand only (`docker.socket`), avoid waiting for online boot target, and stop `fwupd` from staying resident (~108 MB saved + ~17 s faster boot):
+
+```bash
+sudo systemctl disable --now docker.service containerd.service
+sudo systemctl enable --now docker.socket
+sudo systemctl disable --now NetworkManager-wait-online.service
+sudo systemctl disable --now fwupd-refresh.timer
+sudo systemctl stop fwupd.service fwupd-refresh.service || true
+sudo systemctl mask fwupd.service fwupd-refresh.service
+```
+
+### 2.7 Thermal Governor (`power_allocator`), MGLRU Protection & Quiet `6.18-rockchip` Boot
+Switch thermal zones from `step_wise` to `power_allocator` for smoother RK3399 CPU/GPU throttling, protect active UI pages in Multi-Gen LRU (`min_ttl_ms=1000`), and set `6.18-rockchip` (`l0`) with `loglevel=3` in U-Boot:
+
+```bash
+sudo tee /etc/tmpfiles.d/pinephonepro-thermal-vm.conf > /dev/null <<'EOF'
+w /sys/class/thermal/thermal_zone0/policy - - - - power_allocator
+w /sys/class/thermal/thermal_zone1/policy - - - - power_allocator
+w /sys/class/thermal/thermal_zone2/policy - - - - power_allocator
+w /sys/kernel/mm/lru_gen/min_ttl_ms - - - - 1000
+EOF
+sudo systemd-tmpfiles --create /etc/tmpfiles.d/pinephonepro-thermal-vm.conf
+
+sudo tee /etc/u-boot-menu/conf.d/99-pinephonepro.conf > /dev/null <<'EOF'
+U_BOOT_DEFAULT="l0"
+U_BOOT_PARAMETERS="consoleblank=0 loglevel=3 ro quiet splash plymouth.ignore-serial-consoles vt.global_cursor_default=0 reboot=panic_warm"
+EOF
+sudo u-boot-update
 ```
 
 ---
@@ -167,6 +227,8 @@ chmod +x install.sh
    - Lightweight Nextcloud CalDAV (`/.well-known/caldav` -> `/remote.php/dav/`) + `icalendar`/`dateutil.rrule` recurrence engine with SQLite offline cache, auto-inheriting server URLs from `~/.config/pinecloud/config.json`.
 9. **PineWhatsApp (`pinewhatsapp/`)**:
    - Isolated WebKitGTK 6.0 session with persistent SQLite cookies, `WEBKIT_DISABLE_DMABUF_RENDERER=1` stability, injected Mobile Fit stylesheet/script for 360px chat navigation, external link dispatch via `Gtk.UriLauncher`, and Phosh notifications.
+10. **PineBrowse (`pinebrowse/`)**:
+   - Lightweight WebKitGTK 6.0 browser enforcing `MAX_TABS = 5`, `WebKit.CacheModel.DOCUMENT_VIEWER`, `MemoryPressureSettings` (384 MB), compiled third-party ad/tracker rules (`UserContentFilterStore`), mobile UA by default, and click-to-play media.
 
 ---
 

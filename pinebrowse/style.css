@@ -1,0 +1,41 @@
+.pinebrowse-url-entry {
+    min-height: 30px;
+    padding-left: 8px;
+    padding-right: 8px;
+    font-size: 0.9em;
+}
+
+.pinebrowse-tab-pill {
+    min-width: 34px;
+    padding-left: 6px;
+    padding-right: 6px;
+    font-size: 0.82em;
+    font-weight: 700;
+}
+
+.pinebrowse-progress {
+    min-height: 2px;
+}
+
+.pinebrowse-progress trough {
+    min-height: 2px;
+    background-color: transparent;
+}
+
+.pinebrowse-progress progress {
+    min-height: 2px;
+    background-color: @accent_bg_color;
+}
+
+.tab-row {
+    padding: 8px 10px;
+}
+
+.tab-title {
+    font-weight: 700;
+}
+
+.tab-url {
+    font-size: 0.84em;
+    opacity: 0.72;
+}

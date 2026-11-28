@@ -1,0 +1,6 @@
+polkit.addRule(function(action, subject) {
+    if (action.id == "org.freedesktop.ModemManager1.Location" &&
+        subject.user == "mobian") {
+        return polkit.Result.YES;
+    }
+});

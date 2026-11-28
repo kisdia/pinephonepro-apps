@@ -203,17 +203,24 @@ class LocationProvider:
         except Exception:
             pass
 
+        desc = ""
+        try:
+            desc = str(loc.props.description or "")
+        except Exception:
+            pass
+
+        # Reject coarse GeoIP/WiFi fallback guesses (e.g. 25km "ipf fallback")
+        desc_low = desc.lower()
+        if any(kw in desc_low for kw in ("ipf", "fallback", "geoip")):
+            return None
+        if acc is None or acc > 500.0:
+            return None
+
         hdg: Optional[float] = None
         try:
             raw_hdg = float(loc.props.heading)
             if math.isfinite(raw_hdg) and 0.0 <= raw_hdg <= 360.0:
                 hdg = raw_hdg
-        except Exception:
-            pass
-
-        desc = ""
-        try:
-            desc = str(loc.props.description or "")
         except Exception:
             pass
 

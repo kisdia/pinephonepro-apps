@@ -61,9 +61,13 @@ class PineNavWindow(Adw.ApplicationWindow):
 
         self.tile_source = OfflineFirstTileSource(self.tile_store, offline_mode=self.offline_mode)
         self.downloader = RegionDownloader(self.tile_store)
-        self.location_provider = LocationProvider(on_status_change=self._on_gps_status)
+        self.location_provider = LocationProvider(
+            on_status_change=self._on_gps_status,
+            on_sat_update=self._on_sat_status,
+        )
 
         self._current_fix: Optional[GPSFix] = None
+        self._sat_counts: tuple[int, int, int] = (0, 0, 0)
         self._follow_gps: bool = True
         self._centered_on_first_fix: bool = False
         self._dest_lat: Optional[float] = None
@@ -329,11 +333,11 @@ class PineNavWindow(Adw.ApplicationWindow):
 
     def _restore_viewport(self) -> None:
         try:
-            lat = float(self.tile_store.get_setting("last_lat", "37.7749") or 37.7749)
-            lon = float(self.tile_store.get_setting("last_lon", "-122.4194") or -122.4194)
+            lat = float(self.tile_store.get_setting("last_lat", "51.5890") or 51.5890)
+            lon = float(self.tile_store.get_setting("last_lon", "-1.4260") or -1.4260)
             zoom = float(self.tile_store.get_setting("last_zoom", "13") or 13)
         except Exception:
-            lat, lon, zoom = 37.7749, -122.4194, 13.0
+            lat, lon, zoom = 51.5890, -1.4260, 13.0
         self.map_view.set_center(lat, lon, zoom=zoom, animate=False)
 
     def _poll_size_orientation(self) -> bool:
@@ -397,6 +401,18 @@ class PineNavWindow(Adw.ApplicationWindow):
 
     # ---- GPS callbacks ----
 
+    def _on_sat_status(self, tracking: int, in_view: int, used: int) -> None:
+        def _apply() -> bool:
+            self._sat_counts = (tracking, in_view, used)
+            if self.location_provider.status == "searching":
+                if in_view > 0:
+                    self.gps_status_label.set_text(f"GPS: Searching ({tracking}/{in_view} sats)")
+                else:
+                    self.gps_status_label.set_text("GPS: Searching...")
+            return False
+
+        GLib.idle_add(_apply)
+
     def _on_gps_status(self, status: str, fix: Optional[GPSFix]) -> None:
         def _apply() -> bool:
             for cls in ("gps-badge-fix", "gps-badge-searching", "gps-badge-error"):
@@ -405,10 +421,12 @@ class PineNavWindow(Adw.ApplicationWindow):
             if status == "fix" and fix is not None:
                 self._current_fix = fix
                 acc_txt = f" ±{round(fix.accuracy)}m" if fix.accuracy is not None else ""
+                sat_n = fix.satellites_used or self._sat_counts[2] or self._sat_counts[0]
+                sat_txt = f" ({sat_n} sats)" if sat_n > 0 else ""
                 spd_txt = ""
                 if fix.speed_mps is not None and fix.speed_mps >= 0.4:
                     spd_txt = f" • {round(fix.speed_mps * 3.6)} km/h"
-                self.gps_status_label.set_text(f"GPS{acc_txt}{spd_txt}")
+                self.gps_status_label.set_text(f"GPS{acc_txt}{sat_txt}{spd_txt}")
                 self.gps_status_label.add_css_class("gps-badge-fix")
                 self.map_view.update_gps(fix, stale=False)
 
@@ -421,7 +439,11 @@ class PineNavWindow(Adw.ApplicationWindow):
                     prog = self._tracker.update(fix.latitude, fix.longitude)
                     self._render_nav_progress(prog)
             elif status == "searching":
-                self.gps_status_label.set_text("GPS: Searching...")
+                tracking, in_view, _ = self._sat_counts
+                if in_view > 0:
+                    self.gps_status_label.set_text(f"GPS: Searching ({tracking}/{in_view} sats)")
+                else:
+                    self.gps_status_label.set_text("GPS: Searching...")
                 self.gps_status_label.add_css_class("gps-badge-searching")
                 if self._current_fix is not None:
                     self.map_view.update_gps(self._current_fix, stale=True)
@@ -452,7 +474,11 @@ class PineNavWindow(Adw.ApplicationWindow):
                 animate=True,
             )
         else:
-            self._show_toast("Waiting for GPS fix...")
+            tracking, in_view, _ = self._sat_counts
+            if in_view > 0:
+                self._show_toast(f"Waiting for GPS lock ({tracking}/{in_view} sats)")
+            else:
+                self._show_toast("Waiting for GPS fix...")
 
     # ---- Offline Mode & Manager Dialog ----
 

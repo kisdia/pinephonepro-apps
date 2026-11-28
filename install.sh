@@ -22,9 +22,11 @@ exec python3 -m pinenav "\$@"
 EOF
 sudo chmod 0755 /usr/local/bin/pinenav
 
-# 2. Install GeoClue2 permissions for GPS tagging & navigation
+# 2. Install GeoClue2 & Polkit ModemManager GNSS permissions
 sudo install -m 0644 "$REPO_DIR/pinecamera/packaging/geoclue/pinecamera.conf" /etc/geoclue/conf.d/pinecamera.conf
 sudo install -m 0644 "$REPO_DIR/pinenav/packaging/geoclue/pinenav.conf" /etc/geoclue/conf.d/pinenav.conf
+sudo install -d /etc/polkit-1/rules.d
+sudo install -m 0644 "$REPO_DIR/pinenav/packaging/polkit/50-pinenav-gps.rules" /etc/polkit-1/rules.d/50-pinenav-gps.rules
 sudo systemctl restart geoclue.service || true
 
 # 3. Install desktop entries & SVG icons for current user

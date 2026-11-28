@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=PineMail
+GenericName=Email Client
+Comment=Lightweight IMAP and SMTP email client for PinePhone Pro
+Exec=/usr/local/bin/pinemail
+Icon=org.pinephone.PineMail
+Terminal=false
+Categories=Network;
+Keywords=email;mail;imap;smtp;pinephone;
+StartupNotify=true
+X-Purism-FormFactor=Workstation;Mobile;

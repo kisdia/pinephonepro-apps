@@ -51,6 +51,16 @@ Lightweight, native GTK4 + Libadwaita mobile Gemini IDE built around `GtkSourceV
 - **Session-Only Root (`sudo`) Mode**: verify and hold a user-entered root/sudo password strictly in memory (never written to disk, never sent to Gemini), with per-command confirmation dialogs
 - **Syntax Editor & Embedded Terminal**: `GtkSourceView 5` editor + `VTE 4` bash terminal with mobile quick-key strip (`Ctrl+C`, `Tab`, `Esc`, arrows)
 
+### 7. PineMail (`org.pinephone.PineMail`)
+Lightweight native GTK4 + Libadwaita IMAP & SMTP email client (`imaplib` + `smtplib` + SQLite cache + pure-Python MIME/HTML-to-text, zero heavy WebKit rendering):
+- Multi-account IMAP (SSL/STARTTLS) and SMTP support with presets (Custom, Gmail, Fastmail, Outlook, iCloud, Proton Bridge) and `0600` credential storage
+- Incremental UID header caching in SQLite (`~/.local/share/pinemail/pinemail.db`), folder switcher, live search, attachment download/compose, Reply / Reply All / Forward, and Sent folder append
+
+### 8. PineCal (`org.pinephone.PineCal`)
+Lightweight GTK4 + Libadwaita Nextcloud CalDAV & local calendar (`requests` + `xml.etree.ElementTree` + `icalendar` + `dateutil.rrule` + SQLite cache):
+- Auto-detects `~/.config/pinecloud/config.json` Nextcloud server URL, discovers calendars via `/.well-known/caldav` -> `/remote.php/dav/`, and syncs `VEVENT`s + `RRULE` recurrences
+- Mobile Today, Month (`Gtk.Calendar` event marks), and 30-day Agenda views, plus full event create/edit/delete sync (`PUT`/`DELETE`) and offline local calendar support
+
 ## Documentation & Kernel Patches
 
 - **Full Replication & System Tuning Guide**: [`SETUP_AND_TUNING.md`](SETUP_AND_TUNING.md) — covers package cleanup, `schedutil`, ZRAM, EarlyOOM, journald limits, GeoClue2/Polkit rules, Docker-compatible hotspot NAT forwarding, Phosh quick settings, and wallpapers.
@@ -64,7 +74,8 @@ sudo apt install \
   gir1.2-gtksource-5 gir1.2-vte-3.91 gir1.2-gst-plugins-base-1.0 gir1.2-geoclue-2.0 \
   gstreamer1.0-tools gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-gtk4 \
   libcamera-tools libcamera-ipa v4l-utils libzbar0 wireguard-tools nodejs \
-  python3-pil python3-numpy python3-opencv python3-requests python3-cairo python3-qrcode
+  python3-pil python3-numpy python3-opencv python3-requests python3-cairo python3-qrcode \
+  python3-icalendar python3-dateutil
 pip3 install --user --upgrade "yt-dlp[default]"
 ```
 
@@ -75,4 +86,4 @@ chmod +x install.sh
 ./install.sh
 ```
 
-Then launch `PineCamera`, `PineNav`, `Nextcloud`, `Nextcloud Talk`, `VPN & Hotspot`, `PineTube`, or `PineIDE` from Phosh or via CLI (`pinecamera`, `pinenav`, `pinecloud`, `pinetalk`, `pinenet`, `pinetube`, `pineide`).
+Then launch `PineCamera`, `PineNav`, `Nextcloud`, `Nextcloud Talk`, `VPN & Hotspot`, `PineTube`, `PineIDE`, `PineMail`, or `PineCal` from Phosh or via CLI (`pinecamera`, `pinenav`, `pinecloud`, `pinetalk`, `pinenet`, `pinetube`, `pineide`, `pinemail`, `pinecal`).

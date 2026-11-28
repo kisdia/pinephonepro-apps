@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=PineCal
+GenericName=Calendar
+Comment=Lightweight Nextcloud CalDAV calendar client for PinePhone Pro
+Exec=/usr/local/bin/pinecal
+Icon=org.pinephone.PineCal
+Terminal=false
+Categories=Office;
+Keywords=calendar;caldav;nextcloud;events;schedule;pinephone;
+StartupNotify=true
+X-Purism-FormFactor=Workstation;Mobile;

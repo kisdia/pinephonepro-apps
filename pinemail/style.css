@@ -1,0 +1,62 @@
+.mail-row {
+    padding: 8px 10px;
+}
+
+.unread-dot {
+    min-width: 8px;
+    min-height: 8px;
+    border-radius: 99px;
+    background-color: @accent_bg_color;
+}
+
+.unread-dot.read {
+    background-color: transparent;
+}
+
+.sender-unread {
+    font-weight: 700;
+}
+
+.subject-unread {
+    font-weight: 700;
+}
+
+.snippet-label {
+    opacity: 0.72;
+    font-size: 0.88em;
+}
+
+.meta-label {
+    opacity: 0.68;
+    font-size: 0.82em;
+}
+
+.reader-card {
+    background-color: alpha(@window_fg_color, 0.05);
+    border-radius: 12px;
+    padding: 12px;
+}
+
+.reader-subject {
+    font-size: 1.15em;
+    font-weight: 700;
+}
+
+.reader-body {
+    font-size: 0.98em;
+    background-color: transparent;
+    padding: 8px 2px;
+}
+
+.attach-chip {
+    border-radius: 99px;
+    padding: 4px 10px;
+    font-size: 0.85em;
+}
+
+.compose-editor {
+    background-color: alpha(@window_fg_color, 0.04);
+    border-radius: 10px;
+    padding: 10px;
+    min-height: 220px;
+}

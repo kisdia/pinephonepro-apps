@@ -48,7 +48,7 @@ PROFILES: Dict[str, AppProfile] = {
         app_id="org.pinephone.PineCloud",
         title="Nextcloud",
         subtitle="Files, Photos, Calendar, Contacts & Notes",
-        default_path="/apps/files/",
+        default_path="/",
         data_subdir="nextcloud",
         icon_name="org.pinephone.PineCloud",
         zoom_key="zoom_nextcloud",
@@ -58,7 +58,7 @@ PROFILES: Dict[str, AppProfile] = {
         app_id="org.pinephone.PineTalk",
         title="Nextcloud Talk",
         subtitle="Messaging, Audio & Video Calls",
-        default_path="/apps/spreed/",
+        default_path="/index.php/apps/spreed/",
         data_subdir="talk",
         icon_name="org.pinephone.PineTalk",
         zoom_key="zoom_talk",
@@ -191,12 +191,12 @@ class PineCloudWindow(Adw.ApplicationWindow):
         nav_sec = Gio.Menu()
         if self.profile.mode == "nextcloud":
             for label, path in (
-                ("Files", "/apps/files/"),
-                ("Photos", "/apps/photos/"),
-                ("Calendar", "/apps/calendar/"),
-                ("Contacts", "/apps/contacts/"),
-                ("Notes", "/apps/notes/"),
-                ("Dashboard", "/apps/dashboard/"),
+                ("Files", "/index.php/apps/files/"),
+                ("Photos", "/index.php/apps/photos/"),
+                ("Calendar", "/index.php/apps/calendar/"),
+                ("Contacts", "/index.php/apps/contacts/"),
+                ("Notes", "/index.php/apps/notes/"),
+                ("Dashboard", "/index.php/apps/dashboard/"),
             ):
                 item = Gio.MenuItem.new(label, "win.open-path")
                 item.set_action_and_target_value("win.open-path", GLib.Variant("s", path))
@@ -204,7 +204,7 @@ class PineCloudWindow(Adw.ApplicationWindow):
             nav_sec.append("Open Nextcloud Talk", "win.open-companion")
         else:
             item = Gio.MenuItem.new("Chats & Calls", "win.open-path")
-            item.set_action_and_target_value("win.open-path", GLib.Variant("s", "/apps/spreed/"))
+            item.set_action_and_target_value("win.open-path", GLib.Variant("s", "/index.php/apps/spreed/"))
             nav_sec.append_item(item)
             nav_sec.append("Open Nextcloud", "win.open-companion")
         root.append_section("Navigate", nav_sec)

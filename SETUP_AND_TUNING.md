@@ -134,7 +134,8 @@ sudo apt install -y \
   gir1.2-gtksource-5 gir1.2-vte-3.91 gir1.2-gst-plugins-base-1.0 gir1.2-geoclue-2.0 \
   gstreamer1.0-tools gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-gtk4 \
   libcamera-tools libcamera-ipa v4l-utils libzbar0 wireguard-tools nodejs \
-  python3-pil python3-numpy python3-opencv python3-requests python3-cairo python3-qrcode
+  python3-pil python3-numpy python3-opencv python3-requests python3-cairo python3-qrcode \
+  python3-icalendar python3-dateutil
 
 pip3 install --user --break-system-packages --upgrade "yt-dlp[default]"
 
@@ -151,13 +152,17 @@ chmod +x install.sh
 2. **PineNav (`pinenav/`)**:
    - `Libshumate` backed by local SQLite OSM tile caching, offline region downloader, OSRM routing with offline cache, and direct ModemManager EG25-G NMEA GPS polling (rejecting coarse GeoIP fallbacks > 500 m).
 3. **Nextcloud & Nextcloud Talk (`pinecloud/`)**:
-   - WebKitGTK 6.0 with `WEBKIT_DISABLE_DMABUF_RENDERER=1` (prevents Panfrost + `phoc` DMA-BUF compositor crashes), isolated per-app SQLite `NetworkSession` directories, WebRTC media/camera permissions, Phosh notifications, and active-call screensaver inhibition.
+   - WebKitGTK 6.0 with `WEBKIT_DISABLE_DMABUF_RENDERER=1` (prevents Panfrost + `phoc` DMA-BUF compositor crashes), isolated per-app SQLite `NetworkSession` directories, `index.php` fallback routing for Nextcloud instances without Apache `mod_rewrite`, WebRTC media/camera permissions, Phosh notifications, and active-call screensaver inhibition.
 4. **VPN & Hotspot (`pinenet/`)**:
    - NetworkManager-backed WireGuard `.conf` import/paste + per-tunnel toggles + Mobile Data + AP Hotspot (`ipv4.method=shared`) + scannable Wi-Fi QR code.
 5. **PineTube (`pinetube/`)**:
    - Native GStreamer (`rkvdec` `v4l2slh264dec` / `v4l2slvp9dec` into `gtk4paintablesink`), excluding CPU-bound AV1 streams, paired with `nodejs` V8 (~1.8 s stream resolution vs ~53 s on QuickJS).
 6. **PineIDE (`pineide/`)**:
    - Pure REST multimodal Gemini client + tool loop (`list_files`, `read_file`, `write_file`, `edit_file`, `run_command`), `pw-record` Push-to-Talk WAV voice capture (avoids `parecord`'s 2 s `fragsize` short-clip loss), on-demand PipeWire camera modal, `GtkSourceView 5`, `VTE 4`, and strict in-memory `SudoSession`.
+7. **PineMail (`pinemail/`)**:
+   - Pure-stdlib `imaplib` + `smtplib` + MIME parser + zero-WebKit HTML-to-text converter backed by SQLite UID caching (`~/.local/share/pinemail/pinemail.db`) and `0600` multi-account storage.
+8. **PineCal (`pinecal/`)**:
+   - Lightweight Nextcloud CalDAV (`/.well-known/caldav` -> `/remote.php/dav/`) + `icalendar`/`dateutil.rrule` recurrence engine with SQLite offline cache, auto-inheriting server URLs from `~/.config/pinecloud/config.json`.
 
 ---
 

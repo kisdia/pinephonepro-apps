@@ -57,6 +57,20 @@ exec /usr/bin/python3 -m pineide.main "\$@"
 EOF
 sudo chmod 0755 /usr/local/bin/pineide
 
+sudo tee /usr/local/bin/pinemail > /dev/null << EOF
+#!/usr/bin/env bash
+export PYTHONPATH="$REPO_DIR\${PYTHONPATH:+:\$PYTHONPATH}"
+exec /usr/bin/python3 -m pinemail.main "\$@"
+EOF
+sudo chmod 0755 /usr/local/bin/pinemail
+
+sudo tee /usr/local/bin/pinecal > /dev/null << EOF
+#!/usr/bin/env bash
+export PYTHONPATH="$REPO_DIR\${PYTHONPATH:+:\$PYTHONPATH}"
+exec /usr/bin/python3 -m pinecal.main "\$@"
+EOF
+sudo chmod 0755 /usr/local/bin/pinecal
+
 # 2. Install GeoClue2, Polkit & NetworkManager hotspot forwarding permissions
 sudo install -m 0644 "$REPO_DIR/pinecamera/packaging/geoclue/pinecamera.conf" /etc/geoclue/conf.d/pinecamera.conf
 sudo install -m 0644 "$REPO_DIR/pinenav/packaging/geoclue/pinenav.conf" /etc/geoclue/conf.d/pinenav.conf
@@ -79,6 +93,8 @@ install -m 0644 "$REPO_DIR/pinecloud/packaging/org.pinephone.PineTalk.desktop" "
 install -m 0644 "$REPO_DIR/pinenet/packaging/org.pinephone.PineNet.desktop" "$APP_DIR/"
 install -m 0644 "$REPO_DIR/pinetube/packaging/org.pinephone.PineTube.desktop" "$APP_DIR/"
 install -m 0644 "$REPO_DIR/pineide/packaging/org.pinephone.PineIDE.desktop" "$APP_DIR/"
+install -m 0644 "$REPO_DIR/pinemail/packaging/org.pinephone.PineMail.desktop" "$APP_DIR/"
+install -m 0644 "$REPO_DIR/pinecal/packaging/org.pinephone.PineCal.desktop" "$APP_DIR/"
 install -m 0644 "$REPO_DIR/pinecamera/packaging/org.pinephone.PineCamera.svg" "$ICON_DIR/"
 install -m 0644 "$REPO_DIR/pinenav/packaging/org.pinephone.PineNav.svg" "$ICON_DIR/"
 install -m 0644 "$REPO_DIR/pinecloud/packaging/org.pinephone.PineCloud.svg" "$ICON_DIR/"
@@ -86,6 +102,8 @@ install -m 0644 "$REPO_DIR/pinecloud/packaging/org.pinephone.PineTalk.svg" "$ICO
 install -m 0644 "$REPO_DIR/pinenet/packaging/org.pinephone.PineNet.svg" "$ICON_DIR/"
 install -m 0644 "$REPO_DIR/pinetube/packaging/org.pinephone.PineTube.svg" "$ICON_DIR/"
 install -m 0644 "$REPO_DIR/pineide/packaging/org.pinephone.PineIDE.svg" "$ICON_DIR/"
+install -m 0644 "$REPO_DIR/pinemail/packaging/org.pinephone.PineMail.svg" "$ICON_DIR/"
+install -m 0644 "$REPO_DIR/pinecal/packaging/org.pinephone.PineCal.svg" "$ICON_DIR/"
 install -m 0644 "$REPO_DIR/wallpapers/"*.jpg "$WALLPAPER_DIR/"
 
 if command -v gsettings >/dev/null 2>&1; then

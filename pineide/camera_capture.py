@@ -142,9 +142,10 @@ class CameraCaptureDialog(Adw.Dialog):
         pipe_str = (
             f'pipewiresrc target-object="{cam["target"]}" do-timestamp=true ! '
             f'video/x-raw,width=1280,height=720 ! '
-            f'videoflip video-direction={cam["flip"]} ! '
-            f'videoconvert ! video/x-raw,format=RGB ! '
-            f'gtk4paintablesink name=psink sync=false'
+            f'videoconvert ! '
+            f'videoflip method={cam["flip"]} ! '
+            f'videoconvert ! '
+            f'gtk4paintablesink name=psink sync=false qos=false enable-last-sample=true'
         )
         try:
             pipe = Gst.parse_launch(pipe_str)
@@ -204,24 +205,52 @@ class CameraCaptureDialog(Adw.Dialog):
             return
         ok, mapinfo = buf.map(Gst.MapFlags.READ)
         if not ok:
+            sample = None
+            buf = None
             return
+        jpeg_bytes: Optional[bytes] = None
         try:
             w, h = int(info.width), int(info.height)
-            stride = int(info.stride[0]) if info.stride else w * 3
+            fmt = info.finfo.name if info.finfo else "BGRx"
+            if fmt in ("RGBx", "RGBA", "BGRx", "BGRA"):
+                bpp = 4
+            elif fmt in ("RGB", "BGR"):
+                bpp = 3
+            else:
+                self._status_lbl.set_text(f"Unsupported pixel format: {fmt}")
+                return
+
+            stride = int(info.stride[0]) if info.stride else w * bpp
             arr = np.frombuffer(mapinfo.data, dtype=np.uint8)
+            needed = (h - 1) * stride + w * bpp
+            if arr.size < needed:
+                return
             rows = arr[: h * stride].reshape((h, stride))
-            rgb = np.ascontiguousarray(rows[:, : w * 3].reshape((h, w, 3)))
-            pil_img = Image.fromarray(rgb, "RGB")
+            pixels = rows[:, : w * bpp].reshape((h, w, bpp))
+            if fmt in ("RGBx", "RGBA"):
+                rgb = pixels[:, :, :3]
+            elif fmt in ("BGRx", "BGRA"):
+                rgb = pixels[:, :, 2::-1]
+            elif fmt == "BGR":
+                rgb = pixels[:, :, ::-1]
+            else:
+                rgb = pixels
+            rgb_contig = np.ascontiguousarray(rgb)
+            pil_img = Image.fromarray(rgb_contig, "RGB")
             pil_img.thumbnail((1440, 1440), Image.Resampling.LANCZOS)
             out = io.BytesIO()
             pil_img.save(out, format="JPEG", quality=84, optimize=True)
             jpeg_bytes = out.getvalue()
         finally:
             buf.unmap(mapinfo)
+            sample = None
+            buf = None
+            gc.collect()
 
-        label = f"camera_{int(time.time())}.jpg"
-        self.close()
-        self._on_captured(jpeg_bytes, label)
+        if jpeg_bytes:
+            label = f"camera_{int(time.time())}.jpg"
+            self.close()
+            self._on_captured(jpeg_bytes, label)
 
     def _on_pick_image(self) -> None:
         fd = Gtk.FileDialog(title="Choose Image")

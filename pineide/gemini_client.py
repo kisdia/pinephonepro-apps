@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import os
 import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -193,12 +194,19 @@ class GeminiSession:
 
     def _post_generate(self, api_key: str, model: str, payload: Dict[str, Any]) -> Dict[str, Any]:
         url = GEMINI_ENDPOINT.format(model=model)
-        resp = requests.post(
-            url,
-            headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
-            json=payload,
-            timeout=75.0,
-        )
+        resp = None
+        for attempt in range(2):
+            resp = requests.post(
+                url,
+                headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+                json=payload,
+                timeout=75.0,
+            )
+            if resp.status_code == 503 and attempt == 0:
+                time.sleep(1.5)
+                continue
+            break
+        assert resp is not None
         if resp.status_code >= 400:
             try:
                 msg = resp.json().get("error", {}).get("message") or resp.text

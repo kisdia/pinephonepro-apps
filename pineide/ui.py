@@ -48,6 +48,7 @@ class PineIDEWindow(Adw.ApplicationWindow):
         self._busy = False
         self._cancel_event: Optional[threading.Event] = None
         self._ptt_timer_id: Optional[int] = None
+        self._ptt_active: bool = False
         self._vte_pid: int = -1
         self._cleaned_up = False
 
@@ -90,7 +91,7 @@ class PineIDEWindow(Adw.ApplicationWindow):
         self.ws_btn.connect("clicked", lambda *_: self._on_choose_workspace())
         header.pack_start(self.ws_btn)
 
-        self.model_btn = Gtk.Button(label="2.5 Flash", tooltip_text="Cycle Gemini Model")
+        self.model_btn = Gtk.Button(label="3.5 Lite", tooltip_text="Cycle Gemini Model")
         self.model_btn.add_css_class("model-pill")
         self.model_btn.connect("clicked", lambda *_: self._on_cycle_model())
         header.pack_start(self.model_btn)
@@ -148,10 +149,11 @@ class PineIDEWindow(Adw.ApplicationWindow):
         self.busy_bar.append(cancel_btn)
         outer.append(self.busy_bar)
 
-        # PTT active recording indicator
-        self.ptt_banner = Gtk.Label(label="● Recording voice… release to send", xalign=0.5)
+        # PTT active recording indicator (also clickable as a manual stop fallback)
+        self.ptt_banner = Gtk.Button(label="● Recording voice… release or tap to stop")
         self.ptt_banner.add_css_class("ptt-banner")
         self.ptt_banner.set_visible(False)
+        self.ptt_banner.connect("clicked", lambda *_: self._stop_ptt_recording())
         outer.append(self.ptt_banner)
 
         # Attachments & Open-file toggle strip
@@ -178,15 +180,39 @@ class PineIDEWindow(Adw.ApplicationWindow):
         self.prompt_entry = Gtk.Entry(placeholder_text="Ask Gemini…", hexpand=True)
         self.prompt_entry.connect("activate", lambda *_: self._on_send_text())
 
-        self.ptt_btn = Gtk.Button(
-            icon_name="audio-input-microphone-symbolic",
+        self.ptt_btn = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            halign=Gtk.Align.CENTER,
+            valign=Gtk.Align.CENTER,
             tooltip_text="Hold to Talk (Push-to-Talk)",
         )
+        self.ptt_btn.set_size_request(42, 42)
         self.ptt_btn.add_css_class("ptt-btn")
+        ptt_icon = Gtk.Image.new_from_icon_name("audio-input-microphone-symbolic")
+        ptt_icon.set_halign(Gtk.Align.CENTER)
+        ptt_icon.set_valign(Gtk.Align.CENTER)
+        ptt_icon.set_hexpand(True)
+        ptt_icon.set_vexpand(True)
+        self.ptt_btn.append(ptt_icon)
+
+        # EventControllerLegacy + GestureClick ensure pressed AND end/cancel/touch-end always fire
+        ptt_ctrl = Gtk.EventControllerLegacy()
+        ptt_ctrl.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        ptt_ctrl.connect("event", self._on_ptt_widget_event)
+        self.ptt_btn.add_controller(ptt_ctrl)
+
         ptt_gesture = Gtk.GestureClick()
-        ptt_gesture.connect("pressed", self._on_ptt_pressed)
-        ptt_gesture.connect("released", self._on_ptt_released)
+        ptt_gesture.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        ptt_gesture.connect("pressed", lambda *_a: self._start_ptt_recording())
+        ptt_gesture.connect("released", lambda *_a: self._stop_ptt_recording())
+        ptt_gesture.connect("cancel", lambda *_a: self._stop_ptt_recording())
+        ptt_gesture.connect("end", lambda *_a: self._stop_ptt_recording())
         self.ptt_btn.add_controller(ptt_gesture)
+
+        win_ptt_ctrl = Gtk.EventControllerLegacy()
+        win_ptt_ctrl.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        win_ptt_ctrl.connect("event", self._on_window_ptt_release)
+        self.add_controller(win_ptt_ctrl)
 
         self.send_btn = Gtk.Button(icon_name="go-up-symbolic", tooltip_text="Send Prompt")
         self.send_btn.add_css_class("suggested-action")
@@ -656,27 +682,61 @@ class PineIDEWindow(Adw.ApplicationWindow):
         dlg = CameraCaptureDialog(self, on_captured=self.add_camera_attachment)
         dlg.present(self)
 
-    def _on_ptt_pressed(self, _gesture, _n_press: int, _x: float, _y: float) -> None:
-        if self._busy:
+    def _on_ptt_widget_event(self, ctrl: Gtk.EventControllerLegacy, event: Optional[Gdk.Event]) -> bool:
+        ev = event if event is not None else ctrl.get_current_event()
+        if ev is None:
+            return False
+        etype = ev.get_event_type()
+        if etype in (Gdk.EventType.TOUCH_BEGIN, Gdk.EventType.BUTTON_PRESS):
+            self._start_ptt_recording()
+            return False
+        if etype in (Gdk.EventType.TOUCH_END, Gdk.EventType.TOUCH_CANCEL, Gdk.EventType.BUTTON_RELEASE):
+            self._stop_ptt_recording()
+            return False
+        return False
+
+    def _on_window_ptt_release(self, ctrl: Gtk.EventControllerLegacy, event: Optional[Gdk.Event]) -> bool:
+        if not self._ptt_active:
+            return False
+        ev = event if event is not None else ctrl.get_current_event()
+        if ev is None:
+            return False
+        if ev.get_event_type() in (
+            Gdk.EventType.TOUCH_END,
+            Gdk.EventType.TOUCH_CANCEL,
+            Gdk.EventType.BUTTON_RELEASE,
+        ):
+            self._stop_ptt_recording()
+        return False
+
+    def _start_ptt_recording(self) -> None:
+        if self._busy or self._ptt_active:
             return
         if self.recorder.start():
+            self._ptt_active = True
             self.ptt_btn.remove_css_class("ptt-btn")
             self.ptt_btn.add_css_class("ptt-btn-recording")
-            self.ptt_banner.set_text("● Recording voice… 0.0s (release to send)")
+            self.ptt_banner.set_label("● Recording voice… 0.0s (release or tap to stop)")
             self.ptt_banner.set_visible(True)
             self._ptt_timer_id = GLib.timeout_add(150, self._update_ptt_timer)
         else:
             self.toast_overlay.add_toast(Adw.Toast(title="Microphone capture unavailable"))
 
     def _update_ptt_timer(self) -> bool:
-        if not self.recorder.is_recording:
+        if not self._ptt_active or not self.recorder.is_recording:
             self._ptt_timer_id = None
             return False
         sec = self.recorder.elapsed_seconds()
-        self.ptt_banner.set_text(f"● Recording voice… {sec:.1f}s (release to send)")
+        if sec >= 60.0:
+            self._stop_ptt_recording()
+            return False
+        self.ptt_banner.set_label(f"● Recording voice… {sec:.1f}s (release or tap to stop)")
         return True
 
-    def _on_ptt_released(self, _gesture, _n_press: int, _x: float, _y: float) -> None:
+    def _stop_ptt_recording(self) -> None:
+        if not self._ptt_active:
+            return
+        self._ptt_active = False
         if self._ptt_timer_id is not None:
             try:
                 GLib.source_remove(self._ptt_timer_id)
@@ -704,7 +764,7 @@ class PineIDEWindow(Adw.ApplicationWindow):
 
     def _transcribe_voice_to_entry(self, wav_bytes: bytes) -> None:
         api_key = get_effective_api_key(self.config)
-        model = self.config.get("model", "gemini-2.5-flash")
+        model = self.config.get("model", "gemini-3.5-flash-lite")
         self._set_busy(True, "Transcribing voice…")
 
         def work() -> None:
@@ -814,7 +874,7 @@ class PineIDEWindow(Adw.ApplicationWindow):
         self.prompt_entry.set_text("")
         self._clear_attachment_chips()
 
-        model = self.config.get("model", "gemini-2.5-flash")
+        model = self.config.get("model", "gemini-3.5-flash-lite")
         ws = self.config.get("workspace", str(Path.home()))
         confirm_sudo = bool(self.config.get("confirm_sudo", True))
         self._cancel_event = threading.Event()

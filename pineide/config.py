@@ -12,14 +12,15 @@ CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / 
 CONFIG_FILE = CONFIG_DIR / "config.json"
 
 AVAILABLE_MODELS = [
-    ("gemini-2.5-flash", "2.5 Flash"),
-    ("gemini-2.5-pro", "2.5 Pro"),
-    ("gemini-2.0-flash", "2.0 Flash"),
+    ("gemini-3.5-flash-lite", "3.5 Lite"),
+    ("gemini-3.8-flash", "3.8 Flash"),
+    ("gemini-3.5-flash", "3.5 Flash"),
+    ("gemini-flash-latest", "Flash Latest"),
 ]
 
 DEFAULT_CONFIG: Dict[str, Any] = {
     "api_key": "",
-    "model": "gemini-2.5-flash",
+    "model": "gemini-3.5-flash-lite",
     "workspace": "/home/mobian",
     "confirm_sudo": True,
     "voice_auto_send": True,

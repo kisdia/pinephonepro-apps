@@ -85,13 +85,13 @@ class CameraInfo:
         # PinePhone Pro sensors (imx258 rear, ov8858 front) are mounted at sensor_rotation=90
         if self.sensor_rotation == 90:
             if eff == "normal":
-                return "upper-right-diagonal" if mirrored else "counterclockwise"
-            if eff == "left-up":
                 return "vertical-flip" if mirrored else "rotate-180"
+            if eff == "left-up":
+                return "upper-right-diagonal" if mirrored else "counterclockwise"
             if eff == "right-up":
-                return "horizontal-flip" if mirrored else "none"
-            if eff == "bottom-up":
                 return "upper-left-diagonal" if mirrored else "clockwise"
+            if eff == "bottom-up":
+                return "horizontal-flip" if mirrored else "none"
 
         # Generic fallback for non-90 sensors
         if eff == "left-up":

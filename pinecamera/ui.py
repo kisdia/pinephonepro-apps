@@ -694,7 +694,7 @@ class CameraWindow(Adw.ApplicationWindow):
         if sensor_orient in ("left-up", "right-up", "bottom-up"):
             return sensor_orient
         if self._is_landscape:
-            return "right-up"
+            return "left-up"
         return "normal"
 
     def _maybe_update_auto_camera_orientation(self) -> None:

@@ -249,6 +249,8 @@ class CameraWindow(Adw.ApplicationWindow):
         self._qr_timer_id: Optional[int] = None
         self._watchdog_timer_id: Optional[int] = None
         self._countdown_timer_id: Optional[int] = None
+        self._pause_timer_id: Optional[int] = None
+        self._viewfinder_paused = False
         self._cleaned_up = False
         self._watchdog_recoveries = 0
         self._last_qr_text: str = ""
@@ -276,6 +278,7 @@ class CameraWindow(Adw.ApplicationWindow):
         self._build_ui()
         self._setup_shortcuts()
         self.connect("close-request", self._on_close_request)
+        self.connect("notify::is-active", self._on_window_active_changed)
 
         # Detect initial monitor/window orientation before starting camera so startup uses one clean pipeline
         self._sync_initial_layout()
@@ -791,7 +794,13 @@ class CameraWindow(Adw.ApplicationWindow):
         GLib.idle_add(self._show_toast, f"Camera error: {message}")
 
     def _check_preview_health(self) -> bool:
-        if not self.cameras or not self.pipeline.camera or self.pipeline.is_recording or self._capture_busy:
+        if (
+            self._viewfinder_paused
+            or not self.cameras
+            or not self.pipeline.camera
+            or self.pipeline.is_recording
+            or self._capture_busy
+        ):
             return True
         now = time.monotonic()
         if (
@@ -1221,7 +1230,7 @@ class CameraWindow(Adw.ApplicationWindow):
             self._show_toast(f"Saved {os.path.basename(out_path)}")
 
     def _poll_qr_scan(self) -> bool:
-        if not self.qr_enabled or not self.qr_scanner.available or self.pipeline.is_recording:
+        if self._viewfinder_paused or not self.qr_enabled or not self.qr_scanner.available or self.pipeline.is_recording:
             return True
         frame = self.pipeline.get_latest_frame_now()
         if not frame:
@@ -1310,13 +1319,54 @@ class CameraWindow(Adw.ApplicationWindow):
         dlg = GalleryDialog(self)
         dlg.present(self)
 
+    def _on_window_active_changed(self, *_args) -> None:
+        if self._cleaned_up:
+            return
+        if self.props.is_active:
+            if self._pause_timer_id is not None:
+                GLib.source_remove(self._pause_timer_id)
+                self._pause_timer_id = None
+            if self._viewfinder_paused and self.cameras:
+                self._viewfinder_paused = False
+                self.pipeline.start_preview_async(
+                    self.cameras[self.camera_index],
+                    resolution=self.pipeline.resolution,
+                    device_orientation=self._effective_auto_device_orientation(),
+                )
+        else:
+            if self._pause_timer_id is not None:
+                GLib.source_remove(self._pause_timer_id)
+            self._pause_timer_id = GLib.timeout_add(1500, self._pause_if_inactive)
+
+    def _pause_if_inactive(self) -> bool:
+        self._pause_timer_id = None
+        if (
+            self._cleaned_up
+            or self.props.is_active
+            or self.pipeline.is_recording
+            or self._capture_busy
+            or self._countdown_active
+        ):
+            return False
+        self._viewfinder_paused = True
+        if self._active_paintable and self._paintable_inv_handler_id is not None:
+            try:
+                self._active_paintable.disconnect(self._paintable_inv_handler_id)
+            except Exception:
+                pass
+            self._paintable_inv_handler_id = None
+            self._active_paintable = None
+        self.picture.set_paintable(None)
+        self.pipeline.pause_preview_async()
+        return False
+
     def cleanup(self) -> None:
         """Stop timers, GStreamer pipeline, GPS, and hardware helpers cleanly."""
         if self._cleaned_up:
             return
         self._cleaned_up = True
 
-        for attr in ("_qr_timer_id", "_rec_timer_id", "_watchdog_timer_id", "_countdown_timer_id"):
+        for attr in ("_qr_timer_id", "_rec_timer_id", "_watchdog_timer_id", "_countdown_timer_id", "_pause_timer_id"):
             tid = getattr(self, attr, None)
             if tid is not None:
                 try:

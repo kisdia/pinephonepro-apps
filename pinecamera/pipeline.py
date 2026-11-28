@@ -374,6 +374,17 @@ class CameraPipeline:
             if acquired:
                 self._lock.release()
 
+    def pause_preview_async(self) -> None:
+        """Pause live viewfinder pipeline off-thread without marking the pipeline as closing."""
+        with self._op_lock:
+            self._op_gen += 1
+
+        def _pause() -> None:
+            with self._lock:
+                self._stop_locked()
+
+        threading.Thread(target=_pause, daemon=True).start()
+
     def set_zoom(self, zoom: float) -> float:
         """Update digital zoom live via videocrop on the active viewfinder resolution."""
         self.zoom = max(1.0, min(4.0, float(zoom)))

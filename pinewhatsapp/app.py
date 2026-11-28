@@ -35,27 +35,32 @@ _IN_APP_DOMAINS = (
 )
 
 # Mobile-fit CSS adapts desktop WhatsApp Web panes cleanly onto 360px PinePhone screens
-# for both onboarding/QR login and logged-in chat navigation without horizontal scroll.
+# without breaking internal flex rows (avatars, badges, timestamps) or virtualized list height.
 MOBILE_FIT_CSS = """
 html.pinewa-mobile,
 html.pinewa-mobile body,
-html.pinewa-mobile #app {
-    width: 100vw !important;
-    max-width: 100vw !important;
+html.pinewa-mobile #app,
+html.pinewa-mobile [data-pinewa="ancestor"],
+html.pinewa-mobile [data-pinewa="shell"],
+html.pinewa-mobile [data-pinewa="side-col"],
+html.pinewa-mobile [data-pinewa="main-col"],
+html.pinewa-mobile [data-pinewa="login-card"],
+html.pinewa-mobile [data-pinewa="login-row"],
+html.pinewa-mobile #side,
+html.pinewa-mobile #pane-side,
+html.pinewa-mobile #main {
     min-width: 0 !important;
-    overflow-x: hidden !important;
-    overscroll-behavior-x: none !important;
+    box-sizing: border-box !important;
 }
 
+html.pinewa-mobile,
+html.pinewa-mobile body,
 html.pinewa-mobile #app,
-html.pinewa-mobile #app div,
-html.pinewa-mobile #app section,
-html.pinewa-mobile #app main,
-html.pinewa-mobile #app header,
-html.pinewa-mobile #app nav,
-html.pinewa-mobile #app aside {
-    box-sizing: border-box !important;
-    min-width: 0 !important;
+html.pinewa-mobile [data-pinewa="ancestor"] {
+    width: 100vw !important;
+    max-width: 100vw !important;
+    overflow-x: hidden !important;
+    overscroll-behavior-x: none !important;
 }
 
 html.pinewa-mobile #app img,
@@ -75,7 +80,6 @@ html.pinewa-mobile[data-pinewa-view="login"] #app * {
 html.pinewa-mobile[data-pinewa-view="login"] #app [data-pinewa="login-card"] {
     width: 100% !important;
     max-width: 100% !important;
-    min-width: 0 !important;
     flex: 0 1 100% !important;
 }
 
@@ -94,37 +98,31 @@ html.pinewa-mobile[data-pinewa-view="login"] [data-testid="wa-wordmark"] svg {
     height: auto !important;
 }
 
-/* Logged-in workspace: single-pane rail + chat list, switching cleanly to active chat */
+/* Logged-in workspace: preserve native column display & height, hide only inactive pane */
 html.pinewa-mobile[data-pinewa-view="app"] [data-pinewa="shell"] {
-    display: flex !important;
-    flex-direction: row !important;
     width: 100vw !important;
     max-width: 100vw !important;
-    min-width: 0 !important;
     overflow-x: hidden !important;
 }
 
 html.pinewa-mobile[data-pinewa-view="app"]:not(.pinewa-show-chat) [data-pinewa="rail"] {
-    flex: 0 0 44px !important;
-    width: 44px !important;
-    min-width: 44px !important;
-    max-width: 44px !important;
+    flex: 0 0 auto !important;
+    max-width: 64px !important;
     overflow-x: hidden !important;
 }
 
 html.pinewa-mobile[data-pinewa-view="app"]:not(.pinewa-show-chat) [data-pinewa="side-col"] {
-    display: flex !important;
     flex: 1 1 0% !important;
     width: auto !important;
-    min-width: 0 !important;
-    max-width: 100vw !important;
+    max-width: 100% !important;
+    height: 100% !important;
     overflow-x: hidden !important;
 }
 
 html.pinewa-mobile[data-pinewa-view="app"]:not(.pinewa-show-chat) [data-pinewa="side-col"] #side {
     width: 100% !important;
     max-width: 100% !important;
-    min-width: 0 !important;
+    height: 100% !important;
 }
 
 html.pinewa-mobile[data-pinewa-view="app"]:not(.pinewa-show-chat) [data-pinewa="main-col"] {
@@ -137,19 +135,17 @@ html.pinewa-mobile[data-pinewa-view="app"].pinewa-show-chat [data-pinewa="side-c
 }
 
 html.pinewa-mobile[data-pinewa-view="app"].pinewa-show-chat [data-pinewa="main-col"] {
-    display: flex !important;
-    flex: 1 1 100vw !important;
+    flex: 1 1 100% !important;
     width: 100vw !important;
     max-width: 100vw !important;
-    min-width: 0 !important;
+    height: 100% !important;
     overflow-x: hidden !important;
 }
 
 html.pinewa-mobile[data-pinewa-view="app"].pinewa-show-chat [data-pinewa="main-col"] #main,
 html.pinewa-mobile[data-pinewa-view="app"].pinewa-show-chat [data-pinewa="main-col"] footer {
     width: 100% !important;
-    max-width: 100vw !important;
-    min-width: 0 !important;
+    max-width: 100% !important;
 }
 
 html.pinewa-mobile [role="dialog"] {
@@ -163,6 +159,8 @@ MOBILE_FIT_JS = """
     if (window.__pinewaInstalled) return;
     window.__pinewaInstalled = true;
 
+    let hadMain = false;
+
     const clearTags = (names) => {
         for (const name of names) {
             document.querySelectorAll(`[data-pinewa="${name}"]`).forEach((el) => {
@@ -172,9 +170,14 @@ MOBILE_FIT_JS = """
     };
 
     const layoutLogin = (appRoot) => {
+        if (document.querySelector('[data-testid="wa-web-loading-screen"]')) {
+            delete document.documentElement.dataset.pinewaView;
+            clearTags(['ancestor', 'shell', 'rail', 'side-col', 'main-col', 'login-card', 'login-row']);
+            return;
+        }
         const iw = window.innerWidth || 360;
         document.documentElement.dataset.pinewaView = 'login';
-        clearTags(['shell', 'rail', 'side-col', 'main-col', 'login-card', 'login-row']);
+        clearTags(['ancestor', 'shell', 'rail', 'side-col', 'main-col', 'login-card', 'login-row']);
         if (!appRoot) return;
 
         for (const el of appRoot.querySelectorAll('div, section, main')) {
@@ -199,7 +202,7 @@ MOBILE_FIT_JS = """
 
     const layoutApp = (appRoot, sideEl) => {
         document.documentElement.dataset.pinewaView = 'app';
-        clearTags(['login-card', 'login-row', 'shell', 'rail', 'side-col', 'main-col']);
+        clearTags(['login-card', 'login-row', 'ancestor', 'shell', 'rail', 'side-col', 'main-col']);
 
         let cur = sideEl;
         let shell = null;
@@ -208,10 +211,12 @@ MOBILE_FIT_JS = """
         while (cur && cur !== appRoot && cur.parentElement) {
             const parent = cur.parentElement;
             const cs = getComputedStyle(parent);
-            if (cs.display.includes('flex') && cs.flexDirection === 'row' && parent.children.length >= 2) {
+            const isRowFlex = cs.display.includes('flex') && cs.flexDirection === 'row';
+            const isGrid = cs.display.includes('grid');
+            if ((isRowFlex || isGrid) && parent.children.length >= 2) {
                 const siblings = Array.from(parent.children);
                 const hasRightPane = siblings.some(
-                    (c) => c !== cur && (c.querySelector('#main') || c.getBoundingClientRect().width > 120)
+                    (c) => c !== cur && (c.querySelector('#main') || c.id === 'main' || c.getBoundingClientRect().width > 120)
                 );
                 if (hasRightPane) {
                     shell = parent;
@@ -225,6 +230,14 @@ MOBILE_FIT_JS = """
         if (!shell || !sideCol) return;
         shell.setAttribute('data-pinewa', 'shell');
         sideCol.setAttribute('data-pinewa', 'side-col');
+
+        // Tag ancestors between shell and #app so fixed desktop min-widths collapse cleanly
+        let anc = shell.parentElement;
+        while (anc && anc !== document.body) {
+            anc.setAttribute('data-pinewa', 'ancestor');
+            if (anc === appRoot) break;
+            anc = anc.parentElement;
+        }
 
         const kids = Array.from(shell.children);
         const sideIdx = kids.indexOf(sideCol);
@@ -240,18 +253,23 @@ MOBILE_FIT_JS = """
             }
         }
 
-        if (!document.getElementById('main') && document.documentElement.classList.contains('pinewa-show-chat')) {
-            // Keep view toggleable only while active chat node exists
+        const hasMainNow = !!document.getElementById('main');
+        if (!hadMain && hasMainNow) {
+            document.documentElement.classList.add('pinewa-show-chat');
+        } else if (hadMain && !hasMainNow) {
+            document.documentElement.classList.remove('pinewa-show-chat');
         }
+        hadMain = hasMainNow;
     };
 
     const relayout = () => {
         if (!document.documentElement.classList.contains('pinewa-mobile')) return;
         const appRoot = document.getElementById('app') || document.body;
-        const sideEl = document.getElementById('side');
+        const sideEl = document.getElementById('side') || document.getElementById('pane-side');
         if (sideEl) {
             layoutApp(appRoot, sideEl);
         } else {
+            hadMain = false;
             layoutLogin(appRoot);
         }
     };
@@ -270,8 +288,9 @@ MOBILE_FIT_JS = """
             relayout();
             scheduleRelayout();
         } else {
+            hadMain = false;
             delete document.documentElement.dataset.pinewaView;
-            clearTags(['shell', 'rail', 'side-col', 'main-col', 'login-card', 'login-row']);
+            clearTags(['ancestor', 'shell', 'rail', 'side-col', 'main-col', 'login-card', 'login-row']);
         }
     };
 
@@ -286,8 +305,8 @@ MOBILE_FIT_JS = """
     };
 
     document.addEventListener('click', (ev) => {
-        const side = document.getElementById('side');
-        if (!side || !side.contains(ev.target)) return;
+        const paneSide = document.getElementById('pane-side');
+        if (!paneSide || !paneSide.contains(ev.target)) return;
         const row = ev.target.closest('[role="listitem"], [role="row"], [data-testid="cell-frame-container"]');
         if (row) {
             setTimeout(() => {

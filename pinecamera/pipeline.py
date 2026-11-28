@@ -515,7 +515,7 @@ class CameraPipeline:
             if self._closing.is_set():
                 return None
             self._stop_locked()
-            time.sleep(0.20)
+            time.sleep(0.35)
             w, h = map(int, self.resolution.split("x"))
             flip_method = self.get_effective_flip_method(cam)
             out_w, out_h = self._oriented_dimensions(cam, w, h)
@@ -548,8 +548,10 @@ class CameraPipeline:
 
                         target_frames = 2
                         got = 0
-                        deadline = time.monotonic() + 7.0
+                        deadline = time.monotonic() + 4.5
                         while got < target_frames and time.monotonic() < deadline:
+                            if self._closing.is_set():
+                                break
                             msg = bus.timed_pop_filtered(20 * Gst.MSECOND, Gst.MessageType.ERROR)
                             if msg is not None:
                                 break
@@ -562,12 +564,12 @@ class CameraPipeline:
                     finally:
                         if still_pipe is not None:
                             still_pipe.set_state(Gst.State.NULL)
-                            still_pipe.get_state(2 * Gst.SECOND)
+                            still_pipe.get_state(1 * Gst.SECOND)
 
-                    if best_frame is not None:
+                    if best_frame is not None or self._closing.is_set():
                         break
                     if attempt == 0:
-                        time.sleep(0.30)
+                        time.sleep(0.45)
             finally:
                 if strobe_used and flash_mode != "torch":
                     self.flash.strobe_off()

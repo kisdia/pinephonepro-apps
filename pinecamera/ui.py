@@ -253,6 +253,8 @@ class CameraWindow(Adw.ApplicationWindow):
         self._countdown_timer_id: Optional[int] = None
         self._pause_timer_id: Optional[int] = None
         self._ae_timer_id: Optional[int] = None
+        self._inhibit_cookie: int = 0
+        self._ss_cookie: int = 0
         self._viewfinder_paused = False
         self._cleaned_up = False
         self._watchdog_recoveries = 0
@@ -284,9 +286,11 @@ class CameraWindow(Adw.ApplicationWindow):
         self._setup_shortcuts()
         self.connect("close-request", self._on_close_request)
         self.connect("notify::is-active", self._on_window_active_changed)
+        self.connect("map", lambda *_a: self._inhibit_screensaver())
 
         # Detect initial monitor/window orientation before starting camera so startup uses one clean pipeline
         self._sync_initial_layout()
+        self._inhibit_screensaver()
 
         if self.gps_enabled:
             self.location.start()
@@ -1227,6 +1231,7 @@ class CameraWindow(Adw.ApplicationWindow):
         self._show_toast(f"Capture failed: {err}")
 
     def _start_video_recording(self) -> None:
+        self._inhibit_screensaver()
         self.switch_btn.set_sensitive(False)
         self.res_dropdown.set_sensitive(False)
         self.rot_dropdown.set_sensitive(False)
@@ -1371,10 +1376,75 @@ class CameraWindow(Adw.ApplicationWindow):
         dlg = GalleryDialog(self)
         dlg.present(self)
 
+    def _inhibit_screensaver(self) -> None:
+        """Keep the display awake and prevent screensaver lock while camera is active."""
+        if self._cleaned_up or self._inhibit_cookie > 0 or self._ss_cookie > 0:
+            return
+        app = self.get_application()
+        if app is not None:
+            try:
+                cookie = int(
+                    app.inhibit(
+                        self if self.get_realized() else None,
+                        Gtk.ApplicationInhibitFlags.IDLE,
+                        "Camera viewfinder active",
+                    )
+                )
+                if cookie > 0:
+                    self._inhibit_cookie = cookie
+                    return
+            except Exception:
+                pass
+        try:
+            bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+            res = bus.call_sync(
+                "org.freedesktop.ScreenSaver",
+                "/org/freedesktop/ScreenSaver",
+                "org.freedesktop.ScreenSaver",
+                "Inhibit",
+                GLib.Variant("(ss)", (APP_ID, "Camera viewfinder active")),
+                GLib.VariantType("(u)"),
+                Gio.DBusCallFlags.NONE,
+                1500,
+                None,
+            )
+            self._ss_cookie = int(res.unpack()[0])
+        except Exception:
+            self._ss_cookie = 0
+
+    def _uninhibit_screensaver(self) -> None:
+        """Release idle/screensaver inhibition."""
+        if self._inhibit_cookie > 0:
+            app = self.get_application()
+            if app is not None:
+                try:
+                    app.uninhibit(self._inhibit_cookie)
+                except Exception:
+                    pass
+            self._inhibit_cookie = 0
+        if self._ss_cookie > 0:
+            try:
+                bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+                bus.call_sync(
+                    "org.freedesktop.ScreenSaver",
+                    "/org/freedesktop/ScreenSaver",
+                    "org.freedesktop.ScreenSaver",
+                    "UnInhibit",
+                    GLib.Variant("(u)", (self._ss_cookie,)),
+                    None,
+                    Gio.DBusCallFlags.NONE,
+                    1500,
+                    None,
+                )
+            except Exception:
+                pass
+            self._ss_cookie = 0
+
     def _on_window_active_changed(self, *_args) -> None:
         if self._cleaned_up:
             return
         if self.props.is_active:
+            self._inhibit_screensaver()
             if self._pause_timer_id is not None:
                 GLib.source_remove(self._pause_timer_id)
                 self._pause_timer_id = None
@@ -1402,6 +1472,7 @@ class CameraWindow(Adw.ApplicationWindow):
         ):
             return False
         self._viewfinder_paused = True
+        self._uninhibit_screensaver()
         if self._active_paintable and self._paintable_inv_handler_id is not None:
             try:
                 self._active_paintable.disconnect(self._paintable_inv_handler_id)
@@ -1418,6 +1489,7 @@ class CameraWindow(Adw.ApplicationWindow):
         if self._cleaned_up:
             return
         self._cleaned_up = True
+        self._uninhibit_screensaver()
 
         for attr in ("_qr_timer_id", "_rec_timer_id", "_watchdog_timer_id", "_countdown_timer_id", "_pause_timer_id", "_ae_timer_id"):
             tid = getattr(self, attr, None)

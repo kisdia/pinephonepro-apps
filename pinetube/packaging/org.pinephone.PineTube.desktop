@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=PineTube
+Comment=Lightweight Hardware-Accelerated YouTube Client
+Exec=/usr/local/bin/pinetube %u
+Icon=org.pinephone.PineTube
+Terminal=false
+Categories=AudioVideo;
+Keywords=YouTube;Video;Streaming;Hardware;Player;
+StartupNotify=true
+StartupWMClass=org.pinephone.PineTube
+X-Purism-FormFactor=Workstation;Mobile;

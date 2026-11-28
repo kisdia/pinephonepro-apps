@@ -36,6 +36,13 @@ Mobile GTK4 + Libadwaita WireGuard VPN and cellular Wi-Fi Hotspot controller:
 - **Hotspot & Cellular Internet Sharing**: one-tap Mobile Data (`WWAN`) and Wi-Fi AP Hotspot (`ipv4.method=shared`) controls, customizable SSID / WPA2 passphrase / 2.4 GHz or 5 GHz band, connected client counter, Docker-compatible NAT forwarding dispatcher, and scannable Wi-Fi QR code
 - **Wallpapers**: custom PinePhone Pro background artwork in `wallpapers/` (`pinephone-cyber-night.jpg` and `pinephone-forest-dusk.jpg`)
 
+### 5. PineTube (`org.pinephone.PineTube`)
+Lightweight, hardware-accelerated YouTube app built directly on GStreamer (`rkvdec` `v4l2slh264dec` / `v4l2slvp9dec` + `gtk4paintablesink`) and `yt-dlp`:
+- Zero heavy Chromium/Electron/WebKit browser overhead (~70 MB RAM footprint vs. 600+ MB web players)
+- Excludes CPU-bound AV1 streams so RK3399 hardware-decodes H.264/VP9 at `360p`–`1080p`
+- Fast YouTube search, pasted-URL playback, local SQLite **Subscriptions** (synced concurrently via YouTube Atom RSS feeds), **Watch Later**, and **Watch History** with playback resume
+- Tap HUD overlay, seekbar, playback speed (`0.75×`–`2.0×`), background Audio-Only toggle, mini-player, and automatic screensaver inhibition during active video playback
+
 ## Dependencies (Debian / Mobian / Armbian)
 
 ```bash
@@ -43,8 +50,9 @@ sudo apt install \
   python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-shumate-1.0 gir1.2-webkit-6.0 \
   gir1.2-gst-plugins-base-1.0 gir1.2-geoclue-2.0 \
   gstreamer1.0-tools gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-gtk4 \
-  libcamera-tools libcamera-ipa v4l-utils libzbar0 wireguard-tools \
+  libcamera-tools libcamera-ipa v4l-utils libzbar0 wireguard-tools nodejs \
   python3-pil python3-numpy python3-opencv python3-requests python3-cairo python3-qrcode
+pip3 install --user --upgrade "yt-dlp[default]"
 ```
 
 ## Installation
@@ -54,4 +62,4 @@ chmod +x install.sh
 ./install.sh
 ```
 
-Then launch `PineCamera`, `PineNav`, `Nextcloud`, `Nextcloud Talk`, or `VPN & Hotspot` from Phosh or via CLI (`pinecamera`, `pinenav`, `pinecloud`, `pinetalk`, `pinenet`).
+Then launch `PineCamera`, `PineNav`, `Nextcloud`, `Nextcloud Talk`, `VPN & Hotspot`, or `PineTube` from Phosh or via CLI (`pinecamera`, `pinenav`, `pinecloud`, `pinetalk`, `pinenet`, `pinetube`).

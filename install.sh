@@ -43,6 +43,13 @@ exec /usr/bin/python3 -m pinenet.main "\$@"
 EOF
 sudo chmod 0755 /usr/local/bin/pinenet
 
+sudo tee /usr/local/bin/pinetube > /dev/null << EOF
+#!/usr/bin/env bash
+export PYTHONPATH="$REPO_DIR\${PYTHONPATH:+:\$PYTHONPATH}"
+exec /usr/bin/python3 -m pinetube.main "\$@"
+EOF
+sudo chmod 0755 /usr/local/bin/pinetube
+
 # 2. Install GeoClue2, Polkit & NetworkManager hotspot forwarding permissions
 sudo install -m 0644 "$REPO_DIR/pinecamera/packaging/geoclue/pinecamera.conf" /etc/geoclue/conf.d/pinecamera.conf
 sudo install -m 0644 "$REPO_DIR/pinenav/packaging/geoclue/pinenav.conf" /etc/geoclue/conf.d/pinenav.conf
@@ -63,11 +70,13 @@ install -m 0644 "$REPO_DIR/pinenav/packaging/org.pinephone.PineNav.desktop" "$AP
 install -m 0644 "$REPO_DIR/pinecloud/packaging/org.pinephone.PineCloud.desktop" "$APP_DIR/"
 install -m 0644 "$REPO_DIR/pinecloud/packaging/org.pinephone.PineTalk.desktop" "$APP_DIR/"
 install -m 0644 "$REPO_DIR/pinenet/packaging/org.pinephone.PineNet.desktop" "$APP_DIR/"
+install -m 0644 "$REPO_DIR/pinetube/packaging/org.pinephone.PineTube.desktop" "$APP_DIR/"
 install -m 0644 "$REPO_DIR/pinecamera/packaging/org.pinephone.PineCamera.svg" "$ICON_DIR/"
 install -m 0644 "$REPO_DIR/pinenav/packaging/org.pinephone.PineNav.svg" "$ICON_DIR/"
 install -m 0644 "$REPO_DIR/pinecloud/packaging/org.pinephone.PineCloud.svg" "$ICON_DIR/"
 install -m 0644 "$REPO_DIR/pinecloud/packaging/org.pinephone.PineTalk.svg" "$ICON_DIR/"
 install -m 0644 "$REPO_DIR/pinenet/packaging/org.pinephone.PineNet.svg" "$ICON_DIR/"
+install -m 0644 "$REPO_DIR/pinetube/packaging/org.pinephone.PineTube.svg" "$ICON_DIR/"
 install -m 0644 "$REPO_DIR/wallpapers/"*.jpg "$WALLPAPER_DIR/"
 
 if command -v gsettings >/dev/null 2>&1; then
@@ -82,4 +91,4 @@ fi
 update-desktop-database "$APP_DIR" 2>/dev/null || true
 gtk-update-icon-cache -f "${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor" 2>/dev/null || true
 
-echo "Done! Launch with 'pinecamera', 'pinenav', 'pinecloud', 'pinetalk', or 'pinenet' (or via the app grid)."
+echo "Done! Launch with 'pinecamera', 'pinenav', 'pinecloud', 'pinetalk', 'pinenet', or 'pinetube' (or via the app grid)."

@@ -157,8 +157,12 @@ class PineIDEWindow(Adw.ApplicationWindow):
         outer.append(self.ptt_banner)
 
         # Attachments & Open-file toggle strip
-        attach_scroll = Gtk.ScrolledWindow()
-        attach_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
+        self.attach_scroll = Gtk.ScrolledWindow()
+        self.attach_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
+        self.attach_scroll.set_propagate_natural_height(True)
+        self.attach_scroll.set_max_content_height(44)
+        self.attach_scroll.set_vexpand(False)
+        self.attach_scroll.set_visible(False)
         self.attach_strip = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
 
         self.attach_file_btn = Gtk.ToggleButton(label="Attach open file")
@@ -167,17 +171,29 @@ class PineIDEWindow(Adw.ApplicationWindow):
         self.attach_file_btn.set_visible(False)
         self.attach_strip.append(self.attach_file_btn)
 
-        attach_scroll.set_child(self.attach_strip)
-        outer.append(attach_scroll)
+        self.attach_scroll.set_child(self.attach_strip)
+        outer.append(self.attach_scroll)
 
-        # Composer Bar: [Camera] [Entry] [PTT Mic] [Send]
-        composer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        # Compact single-line Composer Bar: [Camera] [Entry] [PTT Mic] [Send]
+        self.composer = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=6,
+            valign=Gtk.Align.END,
+        )
+        self.composer.set_vexpand(False)
 
         cam_btn = Gtk.Button(icon_name="camera-photo-symbolic", tooltip_text="Capture Camera Photo")
         cam_btn.add_css_class("circular")
+        cam_btn.add_css_class("composer-btn")
+        cam_btn.set_size_request(36, 36)
+        cam_btn.set_valign(Gtk.Align.CENTER)
+        cam_btn.set_vexpand(False)
         cam_btn.connect("clicked", lambda *_: self._on_open_camera())
 
         self.prompt_entry = Gtk.Entry(placeholder_text="Ask Gemini…", hexpand=True)
+        self.prompt_entry.add_css_class("composer-entry")
+        self.prompt_entry.set_valign(Gtk.Align.CENTER)
+        self.prompt_entry.set_vexpand(False)
         self.prompt_entry.connect("activate", lambda *_: self._on_send_text())
 
         self.ptt_btn = Gtk.Box(
@@ -186,13 +202,12 @@ class PineIDEWindow(Adw.ApplicationWindow):
             valign=Gtk.Align.CENTER,
             tooltip_text="Hold to Talk (Push-to-Talk)",
         )
-        self.ptt_btn.set_size_request(42, 42)
+        self.ptt_btn.set_size_request(36, 36)
+        self.ptt_btn.set_vexpand(False)
         self.ptt_btn.add_css_class("ptt-btn")
         ptt_icon = Gtk.Image.new_from_icon_name("audio-input-microphone-symbolic")
         ptt_icon.set_halign(Gtk.Align.CENTER)
         ptt_icon.set_valign(Gtk.Align.CENTER)
-        ptt_icon.set_hexpand(True)
-        ptt_icon.set_vexpand(True)
         self.ptt_btn.append(ptt_icon)
 
         # EventControllerLegacy + GestureClick ensure pressed AND end/cancel/touch-end always fire
@@ -217,11 +232,15 @@ class PineIDEWindow(Adw.ApplicationWindow):
         self.send_btn = Gtk.Button(icon_name="go-up-symbolic", tooltip_text="Send Prompt")
         self.send_btn.add_css_class("suggested-action")
         self.send_btn.add_css_class("circular")
+        self.send_btn.add_css_class("send-btn")
+        self.send_btn.set_size_request(36, 36)
+        self.send_btn.set_valign(Gtk.Align.CENTER)
+        self.send_btn.set_vexpand(False)
         self.send_btn.connect("clicked", lambda *_: self._on_send_text())
 
         for w in (cam_btn, self.prompt_entry, self.ptt_btn, self.send_btn):
-            composer.append(w)
-        outer.append(composer)
+            self.composer.append(w)
+        outer.append(self.composer)
 
         self.view_stack.add_titled_with_icon(outer, "gemini", "Gemini", "user-available-symbolic")
 
@@ -662,12 +681,18 @@ class PineIDEWindow(Adw.ApplicationWindow):
         def remove_me(_btn) -> None:
             self._attachments = [item for item in self._attachments if item != (jpeg_bytes, label)]
             self.attach_strip.remove(chip)
+            self._sync_attach_strip_visibility()
 
         rm_btn.connect("clicked", remove_me)
         chip.append(lbl)
         chip.append(rm_btn)
         chip.set_name(f"attach-chip-{idx}")
         self.attach_strip.append(chip)
+        self._sync_attach_strip_visibility()
+
+    def _sync_attach_strip_visibility(self) -> None:
+        has_content = bool(self._attachments) or self.attach_file_btn.get_visible()
+        self.attach_scroll.set_visible(has_content)
 
     def _clear_attachment_chips(self) -> None:
         self._attachments.clear()
@@ -677,6 +702,7 @@ class PineIDEWindow(Adw.ApplicationWindow):
             if child is not self.attach_file_btn:
                 self.attach_strip.remove(child)
             child = nxt
+        self._sync_attach_strip_visibility()
 
     def _on_open_camera(self) -> None:
         dlg = CameraCaptureDialog(self, on_captured=self.add_camera_attachment)
@@ -788,7 +814,9 @@ class PineIDEWindow(Adw.ApplicationWindow):
         threading.Thread(target=work, daemon=True).start()
 
     def _on_send_text(self) -> None:
-        self._send_multimodal_turn(audio_wav=None, audio_duration=0.0)
+        # Commit any active OSK IME preedit before reading prompt_entry.get_text()
+        self.send_btn.grab_focus()
+        GLib.idle_add(lambda: (self._send_multimodal_turn(audio_wav=None, audio_duration=0.0), False)[1])
 
     def _set_busy(self, busy: bool, label: str = "Thinking…") -> None:
         self._busy = busy
@@ -837,7 +865,9 @@ class PineIDEWindow(Adw.ApplicationWindow):
         audio_duration: float,
     ) -> None:
         if self._busy:
+            self.toast_overlay.add_toast(Adw.Toast(title="Still waiting for Gemini…"))
             return
+        self.config = load_config()
         api_key = get_effective_api_key(self.config)
         if not api_key:
             self.toast_overlay.add_toast(Adw.Toast(title="Enter your Gemini API key in Settings"))
@@ -848,6 +878,8 @@ class PineIDEWindow(Adw.ApplicationWindow):
         imgs = [b for b, _lbl in self._attachments]
         img_labels = [_lbl for _b, _lbl in self._attachments]
         if not text and not imgs and audio_wav is None:
+            self.toast_overlay.add_toast(Adw.Toast(title="Type a prompt, hold mic, or attach a photo"))
+            self.prompt_entry.grab_focus()
             return
 
         open_ctx = None
@@ -995,6 +1027,7 @@ class PineIDEWindow(Adw.ApplicationWindow):
             self.editor_dirty_lbl.set_visible(False)
             self.attach_file_btn.set_label(f"Attach {path.name}")
             self.attach_file_btn.set_visible(True)
+            self._sync_attach_strip_visibility()
         finally:
             self._suppress_dirty = False
 

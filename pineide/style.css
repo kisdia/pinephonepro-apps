@@ -59,16 +59,27 @@ window.pineide-window {
     border: 1px solid rgba(255, 255, 255, 0.14);
 }
 
+.composer-entry {
+    min-height: 36px;
+}
+
+.composer-btn,
+.send-btn {
+    min-width: 36px;
+    min-height: 36px;
+    padding: 0;
+}
+
 .ptt-btn {
-    min-width: 42px;
-    min-height: 42px;
+    min-width: 36px;
+    min-height: 36px;
     border-radius: 999px;
     background-color: rgba(255, 255, 255, 0.10);
 }
 
 .ptt-btn-recording {
-    min-width: 42px;
-    min-height: 42px;
+    min-width: 36px;
+    min-height: 36px;
     border-radius: 999px;
     background-color: #ff3b30;
     color: #ffffff;

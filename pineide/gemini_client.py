@@ -193,27 +193,37 @@ class GeminiSession:
             return {"error": str(exc)}, f"{name} -> error: {exc}"
 
     def _post_generate(self, api_key: str, model: str, payload: Dict[str, Any]) -> Dict[str, Any]:
-        url = GEMINI_ENDPOINT.format(model=model)
-        resp = None
-        for attempt in range(2):
-            resp = requests.post(
-                url,
-                headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
-                json=payload,
-                timeout=75.0,
-            )
-            if resp.status_code == 503 and attempt == 0:
-                time.sleep(1.5)
-                continue
-            break
-        assert resp is not None
-        if resp.status_code >= 400:
-            try:
-                msg = resp.json().get("error", {}).get("message") or resp.text
-            except Exception:
-                msg = resp.text
-            raise RuntimeError(f"Gemini API HTTP {resp.status_code}: {msg[:400]}")
-        return resp.json()
+        candidates = [model]
+        if model != "gemini-3.5-flash-lite":
+            candidates.append("gemini-3.5-flash-lite")
+
+        last_resp = None
+        for idx, cur_model in enumerate(candidates):
+            url = GEMINI_ENDPOINT.format(model=cur_model)
+            attempts = 2 if idx == 0 else 1
+            for attempt in range(attempts):
+                resp = requests.post(
+                    url,
+                    headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+                    json=payload,
+                    timeout=75.0,
+                )
+                last_resp = resp
+                if resp.status_code == 503 and attempt + 1 < attempts:
+                    time.sleep(1.5)
+                    continue
+                break
+            if last_resp is not None and last_resp.status_code < 400:
+                return last_resp.json()
+            if last_resp is None or last_resp.status_code not in (404, 429, 503):
+                break
+
+        assert last_resp is not None
+        try:
+            msg = last_resp.json().get("error", {}).get("message") or last_resp.text
+        except Exception:
+            msg = last_resp.text
+        raise RuntimeError(f"Gemini API HTTP {last_resp.status_code}: {msg[:400]}")
 
     def build_user_parts(
         self,

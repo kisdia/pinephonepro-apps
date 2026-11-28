@@ -23,11 +23,18 @@ OpenStreetMap GPS navigation app with downloadable offline maps (`Libshumate` + 
 - OSRM turn-by-turn routing (`Car`, `Bike`, `Walk`) with route caching for offline reuse and direct-bearing fallback offline
 - Responsive portrait and landscape HUD with live turn banner, remaining distance, ETA, and clean window/signal quit handling
 
+### 3. Nextcloud & Nextcloud Talk (`org.pinephone.PineCloud` & `org.pinephone.PineTalk`)
+Mobile-first GTK4 + Libadwaita Nextcloud and Nextcloud Talk apps powered by isolated WebKitGTK 6.0 sessions:
+- **Nextcloud (`pinecloud`)**: quick-jump mobile menu for Files, Photos, Calendar, Contacts, Notes, and Dashboard
+- **Nextcloud Talk (`pinetalk`)**: dedicated chat, audio, and video call app with WebRTC, persistent media permissions, and automatic screensaver/idle inhibition during calls
+- Unified server configuration (`~/.config/pinecloud/config.json`) with optional Talk URL override and self-signed HTTPS trust management
+- Isolated per-app persistent SQLite cookie & credential stores (`~/.local/share/pinecloud/`), Phosh notifications, and `~/Downloads` integration
+
 ## Dependencies (Debian / Mobian / Armbian)
 
 ```bash
 sudo apt install \
-  python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-shumate-1.0 \
+  python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-shumate-1.0 gir1.2-webkit-6.0 \
   gir1.2-gst-plugins-base-1.0 gir1.2-geoclue-2.0 \
   gstreamer1.0-tools gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-gtk4 \
   libcamera-tools libcamera-ipa v4l-utils libzbar0 \
@@ -41,4 +48,4 @@ chmod +x install.sh
 ./install.sh
 ```
 
-Then launch `PineCamera` or `PineNav` from Phosh or via CLI (`pinecamera`, `pinenav`, `pinenav --offline`).
+Then launch `PineCamera`, `PineNav`, `Nextcloud`, or `Nextcloud Talk` from Phosh or via CLI (`pinecamera`, `pinenav`, `pinecloud`, `pinetalk`).

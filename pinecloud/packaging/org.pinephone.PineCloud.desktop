@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Nextcloud
+Comment=Mobile Nextcloud Files, Calendar, Contacts & Notes client
+Exec=/usr/local/bin/pinecloud %u
+Icon=org.pinephone.PineCloud
+Terminal=false
+Categories=Network;FileTransfer;
+Keywords=Nextcloud;Cloud;Files;WebDAV;Notes;Calendar;
+StartupNotify=true
+StartupWMClass=org.pinephone.PineCloud
+X-Purism-FormFactor=Workstation;Mobile;

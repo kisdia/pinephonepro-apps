@@ -22,6 +22,20 @@ exec python3 -m pinenav "\$@"
 EOF
 sudo chmod 0755 /usr/local/bin/pinenav
 
+sudo tee /usr/local/bin/pinecloud > /dev/null << EOF
+#!/usr/bin/env bash
+export PYTHONPATH="$REPO_DIR\${PYTHONPATH:+:\$PYTHONPATH}"
+exec /usr/bin/python3 -m pinecloud.main nextcloud "\$@"
+EOF
+sudo chmod 0755 /usr/local/bin/pinecloud
+
+sudo tee /usr/local/bin/pinetalk > /dev/null << EOF
+#!/usr/bin/env bash
+export PYTHONPATH="$REPO_DIR\${PYTHONPATH:+:\$PYTHONPATH}"
+exec /usr/bin/python3 -m pinecloud.main talk "\$@"
+EOF
+sudo chmod 0755 /usr/local/bin/pinetalk
+
 # 2. Install GeoClue2 & Polkit ModemManager GNSS permissions
 sudo install -m 0644 "$REPO_DIR/pinecamera/packaging/geoclue/pinecamera.conf" /etc/geoclue/conf.d/pinecamera.conf
 sudo install -m 0644 "$REPO_DIR/pinenav/packaging/geoclue/pinenav.conf" /etc/geoclue/conf.d/pinenav.conf
@@ -36,10 +50,14 @@ mkdir -p "$APP_DIR" "$ICON_DIR"
 
 install -m 0644 "$REPO_DIR/pinecamera/packaging/org.pinephone.PineCamera.desktop" "$APP_DIR/"
 install -m 0644 "$REPO_DIR/pinenav/packaging/org.pinephone.PineNav.desktop" "$APP_DIR/"
+install -m 0644 "$REPO_DIR/pinecloud/packaging/org.pinephone.PineCloud.desktop" "$APP_DIR/"
+install -m 0644 "$REPO_DIR/pinecloud/packaging/org.pinephone.PineTalk.desktop" "$APP_DIR/"
 install -m 0644 "$REPO_DIR/pinecamera/packaging/org.pinephone.PineCamera.svg" "$ICON_DIR/"
 install -m 0644 "$REPO_DIR/pinenav/packaging/org.pinephone.PineNav.svg" "$ICON_DIR/"
+install -m 0644 "$REPO_DIR/pinecloud/packaging/org.pinephone.PineCloud.svg" "$ICON_DIR/"
+install -m 0644 "$REPO_DIR/pinecloud/packaging/org.pinephone.PineTalk.svg" "$ICON_DIR/"
 
 update-desktop-database "$APP_DIR" 2>/dev/null || true
 gtk-update-icon-cache -f "${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor" 2>/dev/null || true
 
-echo "Done! Launch with 'pinecamera' or 'pinenav' (or via the app grid)."
+echo "Done! Launch with 'pinecamera', 'pinenav', 'pinecloud', or 'pinetalk' (or via the app grid)."

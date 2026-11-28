@@ -1,0 +1,34 @@
+window.pinecloud-window headerbar {
+    min-height: 44px;
+}
+
+.pinecloud-progress {
+    min-height: 3px;
+}
+
+.pinecloud-progress trough,
+.pinecloud-progress progress {
+    min-height: 3px;
+    border-radius: 0;
+}
+
+.pinecloud-setup-box {
+    padding: 8px 4px 16px 4px;
+}
+
+.pinecloud-status-error {
+    color: @error_color;
+    font-size: 0.9em;
+}
+
+.pinecloud-status-ok {
+    color: @success_color;
+    font-size: 0.9em;
+}
+
+.fullscreen-exit-btn {
+    margin: 10px;
+    border-radius: 999px;
+    background-color: alpha(@window_bg_color, 0.85);
+    border: 1px solid alpha(@borders, 0.7);
+}

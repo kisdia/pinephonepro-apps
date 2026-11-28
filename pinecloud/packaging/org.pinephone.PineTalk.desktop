@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Nextcloud Talk
+Comment=Mobile Nextcloud Talk messaging, audio & video calls
+Exec=/usr/local/bin/pinetalk %u
+Icon=org.pinephone.PineTalk
+Terminal=false
+Categories=Network;InstantMessaging;Chat;
+Keywords=Nextcloud;Talk;Chat;Video;Call;Spreed;
+StartupNotify=true
+StartupWMClass=org.pinephone.PineTalk
+X-Purism-FormFactor=Workstation;Mobile;

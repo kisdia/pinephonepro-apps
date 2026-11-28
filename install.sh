@@ -36,28 +36,50 @@ exec /usr/bin/python3 -m pinecloud.main talk "\$@"
 EOF
 sudo chmod 0755 /usr/local/bin/pinetalk
 
-# 2. Install GeoClue2 & Polkit ModemManager GNSS permissions
+sudo tee /usr/local/bin/pinenet > /dev/null << EOF
+#!/usr/bin/env bash
+export PYTHONPATH="$REPO_DIR\${PYTHONPATH:+:\$PYTHONPATH}"
+exec /usr/bin/python3 -m pinenet.main "\$@"
+EOF
+sudo chmod 0755 /usr/local/bin/pinenet
+
+# 2. Install GeoClue2, Polkit & NetworkManager hotspot forwarding permissions
 sudo install -m 0644 "$REPO_DIR/pinecamera/packaging/geoclue/pinecamera.conf" /etc/geoclue/conf.d/pinecamera.conf
 sudo install -m 0644 "$REPO_DIR/pinenav/packaging/geoclue/pinenav.conf" /etc/geoclue/conf.d/pinenav.conf
-sudo install -d /etc/polkit-1/rules.d
+sudo install -d /etc/polkit-1/rules.d /etc/NetworkManager/dispatcher.d
 sudo install -m 0644 "$REPO_DIR/pinenav/packaging/polkit/50-pinenav-gps.rules" /etc/polkit-1/rules.d/50-pinenav-gps.rules
+sudo install -m 0644 "$REPO_DIR/pinenet/packaging/polkit/51-pinenet-network.rules" /etc/polkit-1/rules.d/51-pinenet-network.rules
+sudo install -m 0755 -o root -g root "$REPO_DIR/pinenet/packaging/dispatcher/90-hotspot-docker-forward" /etc/NetworkManager/dispatcher.d/90-hotspot-docker-forward
 sudo systemctl restart geoclue.service || true
 
-# 3. Install desktop entries & SVG icons for current user
+# 3. Install desktop entries, SVG icons, and wallpapers for current user
 APP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 ICON_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/scalable/apps"
-mkdir -p "$APP_DIR" "$ICON_DIR"
+WALLPAPER_DIR="${XDG_PICTURES_DIR:-$HOME/Pictures}/Wallpapers"
+mkdir -p "$APP_DIR" "$ICON_DIR" "$WALLPAPER_DIR"
 
 install -m 0644 "$REPO_DIR/pinecamera/packaging/org.pinephone.PineCamera.desktop" "$APP_DIR/"
 install -m 0644 "$REPO_DIR/pinenav/packaging/org.pinephone.PineNav.desktop" "$APP_DIR/"
 install -m 0644 "$REPO_DIR/pinecloud/packaging/org.pinephone.PineCloud.desktop" "$APP_DIR/"
 install -m 0644 "$REPO_DIR/pinecloud/packaging/org.pinephone.PineTalk.desktop" "$APP_DIR/"
+install -m 0644 "$REPO_DIR/pinenet/packaging/org.pinephone.PineNet.desktop" "$APP_DIR/"
 install -m 0644 "$REPO_DIR/pinecamera/packaging/org.pinephone.PineCamera.svg" "$ICON_DIR/"
 install -m 0644 "$REPO_DIR/pinenav/packaging/org.pinephone.PineNav.svg" "$ICON_DIR/"
 install -m 0644 "$REPO_DIR/pinecloud/packaging/org.pinephone.PineCloud.svg" "$ICON_DIR/"
 install -m 0644 "$REPO_DIR/pinecloud/packaging/org.pinephone.PineTalk.svg" "$ICON_DIR/"
+install -m 0644 "$REPO_DIR/pinenet/packaging/org.pinephone.PineNet.svg" "$ICON_DIR/"
+install -m 0644 "$REPO_DIR/wallpapers/"*.jpg "$WALLPAPER_DIR/"
+
+if command -v gsettings >/dev/null 2>&1; then
+  gsettings set org.gnome.desktop.background picture-uri "file://$WALLPAPER_DIR/pinephone-cyber-night.jpg" || true
+  gsettings set org.gnome.desktop.background picture-uri-dark "file://$WALLPAPER_DIR/pinephone-cyber-night.jpg" || true
+  gsettings set org.gnome.desktop.background picture-options "zoom" || true
+  gsettings set org.gnome.desktop.screensaver picture-uri "file://$WALLPAPER_DIR/pinephone-cyber-night.jpg" || true
+  gsettings set org.gnome.desktop.screensaver picture-options "zoom" || true
+  gsettings set sm.puri.phosh.plugins quick-settings "['wifi-hotspot-quick-setting', 'mobile-data-quick-setting']" || true
+fi
 
 update-desktop-database "$APP_DIR" 2>/dev/null || true
 gtk-update-icon-cache -f "${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor" 2>/dev/null || true
 
-echo "Done! Launch with 'pinecamera', 'pinenav', 'pinecloud', or 'pinetalk' (or via the app grid)."
+echo "Done! Launch with 'pinecamera', 'pinenav', 'pinecloud', 'pinetalk', or 'pinenet' (or via the app grid)."

@@ -30,6 +30,12 @@ Mobile-first GTK4 + Libadwaita Nextcloud and Nextcloud Talk apps powered by isol
 - Unified server configuration (`~/.config/pinecloud/config.json`) with optional Talk URL override and self-signed HTTPS trust management
 - Isolated per-app persistent SQLite cookie & credential stores (`~/.local/share/pinecloud/`), Phosh notifications, and `~/Downloads` integration
 
+### 4. VPN & Hotspot (`org.pinephone.PineNet`)
+Mobile GTK4 + Libadwaita WireGuard VPN and cellular Wi-Fi Hotspot controller:
+- **WireGuard VPN Menu (`pinenet`)**: import `.conf` files or paste WireGuard configurations, toggle tunnels on/off, configure autoconnect, and delete profiles via NetworkManager (integrated with Phosh's Quick Settings)
+- **Hotspot & Cellular Internet Sharing**: one-tap Mobile Data (`WWAN`) and Wi-Fi AP Hotspot (`ipv4.method=shared`) controls, customizable SSID / WPA2 passphrase / 2.4 GHz or 5 GHz band, connected client counter, Docker-compatible NAT forwarding dispatcher, and scannable Wi-Fi QR code
+- **Wallpapers**: custom PinePhone Pro background artwork in `wallpapers/` (`pinephone-cyber-night.jpg` and `pinephone-forest-dusk.jpg`)
+
 ## Dependencies (Debian / Mobian / Armbian)
 
 ```bash
@@ -37,8 +43,8 @@ sudo apt install \
   python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-shumate-1.0 gir1.2-webkit-6.0 \
   gir1.2-gst-plugins-base-1.0 gir1.2-geoclue-2.0 \
   gstreamer1.0-tools gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-gtk4 \
-  libcamera-tools libcamera-ipa v4l-utils libzbar0 \
-  python3-pil python3-numpy python3-opencv python3-requests python3-cairo
+  libcamera-tools libcamera-ipa v4l-utils libzbar0 wireguard-tools \
+  python3-pil python3-numpy python3-opencv python3-requests python3-cairo python3-qrcode
 ```
 
 ## Installation
@@ -48,4 +54,4 @@ chmod +x install.sh
 ./install.sh
 ```
 
-Then launch `PineCamera`, `PineNav`, `Nextcloud`, or `Nextcloud Talk` from Phosh or via CLI (`pinecamera`, `pinenav`, `pinecloud`, `pinetalk`).
+Then launch `PineCamera`, `PineNav`, `Nextcloud`, `Nextcloud Talk`, or `VPN & Hotspot` from Phosh or via CLI (`pinecamera`, `pinenav`, `pinecloud`, `pinetalk`, `pinenet`).

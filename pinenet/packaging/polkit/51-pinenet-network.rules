@@ -1,0 +1,23 @@
+/* Allow mobian / netdev / sudo users to toggle WireGuard VPN, Cellular, and Wi-Fi Hotspot without nagging auth dialogs */
+polkit.addRule(function(action, subject) {
+    if (!subject.local && !subject.active) {
+        return;
+    }
+    var allowedUsers = ["mobian"];
+    if (allowedUsers.indexOf(subject.user) === -1 && !subject.isInGroup("netdev") && !subject.isInGroup("sudo")) {
+        return;
+    }
+    var nmActions = {
+        "org.freedesktop.NetworkManager.network-control": true,
+        "org.freedesktop.NetworkManager.enable-disable-wifi": true,
+        "org.freedesktop.NetworkManager.enable-disable-wwan": true,
+        "org.freedesktop.NetworkManager.wifi.share.protected": true,
+        "org.freedesktop.NetworkManager.wifi.share.open": true,
+        "org.freedesktop.NetworkManager.settings.modify.own": true,
+        "org.freedesktop.NetworkManager.settings.modify.system": true,
+        "org.freedesktop.NetworkManager.wifi.scan": true
+    };
+    if (nmActions[action.id]) {
+        return polkit.Result.YES;
+    }
+});

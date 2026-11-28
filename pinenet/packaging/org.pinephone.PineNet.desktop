@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=VPN & Hotspot
+Comment=Toggle WireGuard VPN tunnels and Wi-Fi Hotspot cellular sharing
+Exec=/usr/local/bin/pinenet
+Icon=org.pinephone.PineNet
+Terminal=false
+Categories=Network;
+Keywords=WireGuard;VPN;Hotspot;Tethering;Cellular;WiFi;
+StartupNotify=true
+StartupWMClass=org.pinephone.PineNet
+X-Purism-FormFactor=Workstation;Mobile;

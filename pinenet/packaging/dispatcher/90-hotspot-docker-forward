@@ -1,0 +1,39 @@
+#!/bin/bash
+set -euo pipefail
+
+IFACE="${1:-}"
+ACTION="${2:-}"
+
+if [ -z "$IFACE" ] || [ -z "$ACTION" ]; then
+    exit 0
+fi
+
+if ! command -v iptables >/dev/null 2>&1; then
+    exit 0
+fi
+
+# Only act when Docker's DOCKER-USER chain exists (Docker sets default FORWARD policy to DROP)
+if ! iptables -L DOCKER-USER >/dev/null 2>&1; then
+    exit 0
+fi
+
+case "$ACTION" in
+    up)
+        if [ -n "${CONNECTION_UUID:-}" ] && command -v nmcli >/dev/null 2>&1; then
+            METHOD="$(nmcli -g ipv4.method con show "$CONNECTION_UUID" 2>/dev/null || true)"
+            if [ "$METHOD" = "shared" ]; then
+                sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || echo 1 > /proc/sys/net/ipv4/ip_forward 2>/dev/null || true
+                iptables -C DOCKER-USER -i "$IFACE" -j ACCEPT 2>/dev/null || iptables -I DOCKER-USER 1 -i "$IFACE" -j ACCEPT
+                iptables -C DOCKER-USER -o "$IFACE" -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || iptables -I DOCKER-USER 1 -o "$IFACE" -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+            fi
+        fi
+        ;;
+    down|pre-down)
+        while iptables -C DOCKER-USER -i "$IFACE" -j ACCEPT 2>/dev/null; do
+            iptables -D DOCKER-USER -i "$IFACE" -j ACCEPT || break
+        done
+        while iptables -C DOCKER-USER -o "$IFACE" -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT 2>/dev/null; do
+            iptables -D DOCKER-USER -o "$IFACE" -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT || break
+        done
+        ;;
+esac

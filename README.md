@@ -1,0 +1,44 @@
+# PinePhone Pro Apps
+
+Native, mobile-first GTK4 + Libadwaita applications tailored for the **PinePhone Pro** running Debian / Mobian / Armbian on Phosh (Wayland).
+
+## Included Apps
+
+### 1. PineCamera (`org.pinephone.PineCamera`)
+Fast, zero-freeze camera application built around PipeWire + `libcamera` + `gtk4paintablesink`:
+- Dual sensor support: rear (`imx258`) and front (`ov8858`) cameras with seamless switching
+- On-demand full-resolution still capture (up to `3200x2400` / `2048x1536`) without freezing the live viewfinder
+- Hardware LED flash (`off` / `on` / `torch`) and `dw9714` V4L2 tap-to-focus sweep + manual focus slider
+- Video recording with optional microphone audio (`MP4`/`mkv`)
+- Live QR/barcode scanner (`libzbar`), rule-of-thirds / crosshair grid, self-timer, zoom, and brightness control
+- Automatic GeoClue2 / ModemManager GPS EXIF geo-tagging (`GPSLatitude`, `GPSLongitude`, altitude, timestamp)
+- Responsive portrait (`360x720`) and landscape (`720x360`) layouts
+
+### 2. PineNav (`org.pinephone.PineNav`)
+OpenStreetMap GPS navigation app with downloadable offline maps (`Libshumate` + SQLite tile store):
+- OpenStreetMap tiles backed by local SQLite caching (`~/.local/share/pinenav/tiles.db`)
+- **Offline Maps Manager**: download visible bounding boxes at selectable zoom detail levels, track cache storage size, toggle strict Offline Mode (zero network access), view downloaded region overlays, and delete saved regions
+- Real-time GeoClue2 / ModemManager GPS tracking with accuracy halo, heading cone, and auto-follow mode
+- Online Nominatim place search & reverse geocoding plus offline coordinate (`lat, lon`), saved-place, and offline-region search
+- OSRM turn-by-turn routing (`Car`, `Bike`, `Walk`) with route caching for offline reuse and direct-bearing fallback offline
+- Responsive portrait and landscape HUD with live turn banner, remaining distance, ETA, and clean window/signal quit handling
+
+## Dependencies (Debian / Mobian / Armbian)
+
+```bash
+sudo apt install \
+  python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-shumate-1.0 \
+  gir1.2-gst-plugins-base-1.0 gir1.2-geoclue-2.0 \
+  gstreamer1.0-tools gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-gtk4 \
+  libcamera-tools libcamera-ipa v4l-utils libzbar0 \
+  python3-pil python3-numpy python3-opencv python3-requests python3-cairo
+```
+
+## Installation
+
+```bash
+chmod +x install.sh
+./install.sh
+```
+
+Then launch `PineCamera` or `PineNav` from Phosh or via CLI (`pinecamera`, `pinenav`, `pinenav --offline`).

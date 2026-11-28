@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=PineNav
+Comment=OpenStreetMap GPS Navigation with Offline Maps
+Exec=/usr/local/bin/pinenav
+Icon=org.pinephone.PineNav
+Terminal=false
+Categories=Utility;Maps;Geography;
+Keywords=GPS;Navigation;OpenStreetMap;OSM;Offline;Maps;
+StartupNotify=true
+X-Purism-FormFactor=Workstation;Mobile;

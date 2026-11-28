@@ -1,0 +1,13 @@
+[Desktop Entry]
+Name=PineCamera
+GenericName=Camera
+Comment=Take photos, record videos, and scan QR codes on PinePhone Pro
+Exec=/usr/local/bin/pinecamera
+Icon=org.pinephone.PineCamera
+Terminal=false
+Type=Application
+Categories=AudioVideo;Photography;GTK;
+Keywords=camera;photo;video;qr;pinephone;
+StartupNotify=true
+StartupWMClass=org.pinephone.PineCamera
+X-Purism-FormFactor=Workstation;Mobile;

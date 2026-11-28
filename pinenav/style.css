@@ -1,0 +1,135 @@
+/* PineNav mobile-first HUD styling for portrait (360x720) and landscape (720x360) */
+
+.hud-card {
+    background-color: alpha(@window_bg_color, 0.94);
+    border-radius: 16px;
+    border: 1px solid alpha(@borders, 0.65);
+    box-shadow: 0 3px 12px rgba(0, 0, 0, 0.22);
+    padding: 8px 10px;
+}
+
+.hud-pill {
+    background-color: alpha(@window_bg_color, 0.94);
+    border-radius: 999px;
+    border: 1px solid alpha(@borders, 0.65);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
+    padding: 4px 10px;
+}
+
+.nav-banner {
+    background-color: #166534;
+    color: #ffffff;
+    border-radius: 16px;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.30);
+    padding: 10px 14px;
+}
+
+.nav-banner.off-route {
+    background-color: #b45309;
+}
+
+.nav-banner.arrived {
+    background-color: #1d4ed8;
+}
+
+.nav-distance {
+    font-size: 20px;
+    font-weight: 800;
+}
+
+.nav-instruction {
+    font-size: 14px;
+    font-weight: 600;
+}
+
+.nav-sub {
+    font-size: 11px;
+    opacity: 0.9;
+}
+
+.map-ctrl-stack {
+    background-color: alpha(@window_bg_color, 0.92);
+    border-radius: 18px;
+    border: 1px solid alpha(@borders, 0.65);
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.22);
+    padding: 3px;
+}
+
+.map-ctrl-btn {
+    min-width: 38px;
+    min-height: 38px;
+    border-radius: 14px;
+    padding: 0;
+}
+
+.map-ctrl-btn.offline-active {
+    background-color: #d97706;
+    color: #ffffff;
+}
+
+.map-ctrl-btn.follow-active {
+    background-color: #1a73e8;
+    color: #ffffff;
+}
+
+.mode-btn {
+    min-height: 30px;
+    padding: 2px 8px;
+    border-radius: 12px;
+    font-size: 12px;
+}
+
+.mode-btn.selected {
+    background-color: #1a73e8;
+    color: #ffffff;
+    font-weight: 700;
+}
+
+.search-results-list {
+    background: transparent;
+}
+
+.search-result-row {
+    padding: 6px 8px;
+    border-radius: 10px;
+}
+
+.gps-badge-fix {
+    color: #15803d;
+    font-weight: 700;
+}
+
+.gps-badge-searching {
+    color: #b45309;
+    font-weight: 600;
+}
+
+.gps-badge-error {
+    color: #b91c1c;
+    font-weight: 600;
+}
+
+/* Compact adjustments in landscape (720x360) to maximize visible map */
+window.landscape .hud-card {
+    padding: 5px 8px;
+    border-radius: 12px;
+}
+
+window.landscape .nav-banner {
+    padding: 6px 10px;
+    border-radius: 12px;
+}
+
+window.landscape .nav-distance {
+    font-size: 16px;
+}
+
+window.landscape .nav-instruction {
+    font-size: 13px;
+}
+
+window.landscape .map-ctrl-btn {
+    min-width: 32px;
+    min-height: 32px;
+    border-radius: 10px;
+}

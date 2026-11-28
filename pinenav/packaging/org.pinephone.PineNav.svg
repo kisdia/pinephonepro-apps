@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1b7f5c"/>
+      <stop offset="100%" stop-color="#155e8a"/>
+    </linearGradient>
+    <linearGradient id="pin" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#e5f0ff"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="112" height="112" rx="26" fill="url(#bg)"/>
+  <!-- Subtle map road lines -->
+  <path d="M16 86 L54 68 L84 82 L112 52" fill="none" stroke="#ffffff" stroke-opacity="0.25" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M36 16 L46 68 L30 112" fill="none" stroke="#ffffff" stroke-opacity="0.18" stroke-width="5" stroke-linecap="round"/>
+  <!-- Navigation route highlight -->
+  <path d="M24 98 C44 90 52 74 64 62" fill="none" stroke="#60a5fa" stroke-width="7" stroke-linecap="round"/>
+  <!-- Pin body -->
+  <path d="M64 24 C47 24 34 37 34 54 C34 75 64 102 64 102 C64 102 94 75 94 54 C94 37 81 24 64 24 Z" fill="url(#pin)"/>
+  <!-- Inner directional arrow -->
+  <polygon points="64,37 76,65 64,59 52,65" fill="#1a73e8"/>
+</svg>

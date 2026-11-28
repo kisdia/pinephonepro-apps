@@ -196,19 +196,20 @@ class PineIDEWindow(Adw.ApplicationWindow):
         self.prompt_entry.set_vexpand(False)
         self.prompt_entry.connect("activate", lambda *_: self._on_send_text())
 
-        self.ptt_btn = Gtk.Box(
-            orientation=Gtk.Orientation.HORIZONTAL,
+        self.ptt_btn = Adw.Bin(
             halign=Gtk.Align.CENTER,
             valign=Gtk.Align.CENTER,
             tooltip_text="Hold to Talk (Push-to-Talk)",
         )
         self.ptt_btn.set_size_request(36, 36)
         self.ptt_btn.set_vexpand(False)
+        self.ptt_btn.set_hexpand(False)
         self.ptt_btn.add_css_class("ptt-btn")
         ptt_icon = Gtk.Image.new_from_icon_name("audio-input-microphone-symbolic")
+        ptt_icon.set_pixel_size(16)
         ptt_icon.set_halign(Gtk.Align.CENTER)
         ptt_icon.set_valign(Gtk.Align.CENTER)
-        self.ptt_btn.append(ptt_icon)
+        self.ptt_btn.set_child(ptt_icon)
 
         # EventControllerLegacy + GestureClick ensure pressed AND end/cancel/touch-end always fire
         ptt_ctrl = Gtk.EventControllerLegacy()

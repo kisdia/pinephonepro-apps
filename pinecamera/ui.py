@@ -464,16 +464,36 @@ class CameraWindow(Adw.ApplicationWindow):
         self.qr_banner.append(qr_close_btn)
         bottom_vf.append(self.qr_banner)
 
-        # Pro / Settings Drawer wrapped in ScrolledWindow so it fits cleanly in 360px landscape height
+        # Pro / Settings Drawer wrapped in sticky drag-handle header + ScrolledWindow
+        self.pro_container = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self.pro_container.add_css_class("pro-panel")
+
+        self.pro_drag_area = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self.pro_drag_area.add_css_class("pro-drag-area")
+        self.pro_drag_area.set_hexpand(True)
+        drag_handle = Gtk.Box()
+        drag_handle.add_css_class("pro-drag-handle")
+        drag_handle.set_halign(Gtk.Align.CENTER)
+        drag_handle.set_valign(Gtk.Align.CENTER)
+        self.pro_drag_area.append(drag_handle)
+        self.pro_container.append(self.pro_drag_area)
+
         self.pro_scroll = Gtk.ScrolledWindow()
         self.pro_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.pro_scroll.set_propagate_natural_height(True)
         self.pro_scroll.set_max_content_height(340)
         self.pro_scroll.set_child(self._build_pro_panel())
+        self.pro_container.append(self.pro_scroll)
+
+        self._pro_handle_dismissed = False
+        self._pro_drag_at_top = True
+        self._pro_drag_dismissed = False
+        self._pro_drag_on_scale = False
+        self._attach_pro_swipe_gestures()
 
         self.pro_revealer = Gtk.Revealer()
         self.pro_revealer.set_transition_type(Gtk.RevealerTransitionType.SLIDE_UP)
-        self.pro_revealer.set_child(self.pro_scroll)
+        self.pro_revealer.set_child(self.pro_container)
         bottom_vf.append(self.pro_revealer)
 
         # Zoom Pill
@@ -544,7 +564,7 @@ class CameraWindow(Adw.ApplicationWindow):
 
     def _build_pro_panel(self) -> Gtk.Widget:
         panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        panel.add_css_class("pro-panel")
+        panel.add_css_class("pro-panel-content")
 
         # Resolution dropdown
         res_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -665,7 +685,7 @@ class CameraWindow(Adw.ApplicationWindow):
             self.action_row.set_spacing(12)
             self.action_row.set_vexpand(True)
 
-            self.pro_scroll.set_max_content_height(210)
+            self.pro_scroll.set_max_content_height(190)
         else:
             self.root_box.set_orientation(Gtk.Orientation.VERTICAL)
             self.top_box.set_halign(Gtk.Align.FILL)
@@ -1053,13 +1073,102 @@ class CameraWindow(Adw.ApplicationWindow):
         self.content_fit_cover = not self.content_fit_cover
         self.picture.set_content_fit(Gtk.ContentFit.COVER if self.content_fit_cover else Gtk.ContentFit.CONTAIN)
 
-    def _on_toggle_pro(self, *_args) -> None:
-        show = not self.pro_revealer.get_reveal_child()
+    def _set_pro_visible(self, show: bool) -> None:
         self.pro_revealer.set_reveal_child(show)
         if show:
             self.pro_btn.add_css_class("active-toggle")
         else:
             self.pro_btn.remove_css_class("active-toggle")
+            vadj = self.pro_scroll.get_vadjustment()
+            if vadj is not None:
+                vadj.set_value(0)
+
+    def _on_toggle_pro(self, *_args) -> None:
+        self._set_pro_visible(not self.pro_revealer.get_reveal_child())
+
+    def _attach_pro_swipe_gestures(self) -> None:
+        """Attach downward drag and swipe gestures to dismiss the settings drawer."""
+        handle_drag = Gtk.GestureDrag()
+        handle_drag.connect("drag-begin", self._on_pro_handle_drag_begin)
+        handle_drag.connect("drag-update", self._on_pro_handle_drag_update)
+        self.pro_drag_area.add_controller(handle_drag)
+
+        handle_swipe = Gtk.GestureSwipe()
+        handle_swipe.connect("swipe", self._on_pro_handle_swipe)
+        self.pro_drag_area.add_controller(handle_swipe)
+
+        scroll_drag = Gtk.GestureDrag()
+        scroll_drag.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        scroll_drag.connect("drag-begin", self._on_pro_scroll_drag_begin)
+        scroll_drag.connect("drag-update", self._on_pro_scroll_drag_update)
+        self.pro_scroll.add_controller(scroll_drag)
+
+        scroll_swipe = Gtk.GestureSwipe()
+        scroll_swipe.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        scroll_swipe.connect("swipe", self._on_pro_scroll_swipe)
+        self.pro_scroll.add_controller(scroll_swipe)
+
+    def _is_inside_scale(self, widget: Optional[Gtk.Widget]) -> bool:
+        cur = widget
+        while cur is not None and cur is not self.pro_scroll:
+            if isinstance(cur, Gtk.Scale):
+                return True
+            cur = cur.get_parent()
+        return False
+
+    def _on_pro_handle_drag_begin(self, _gesture: Gtk.GestureDrag, _start_x: float, _start_y: float) -> None:
+        self._pro_handle_dismissed = False
+
+    def _on_pro_handle_drag_update(self, gesture: Gtk.GestureDrag, offset_x: float, offset_y: float) -> None:
+        if (
+            self.pro_revealer.get_reveal_child()
+            and not self._pro_handle_dismissed
+            and offset_y >= 24.0
+            and offset_y > abs(offset_x) * 1.2
+        ):
+            self._pro_handle_dismissed = True
+            gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+            self._set_pro_visible(False)
+
+    def _on_pro_handle_swipe(self, _gesture: Gtk.GestureSwipe, vx: float, vy: float) -> None:
+        if self.pro_revealer.get_reveal_child() and vy > 150.0 and vy > abs(vx) * 1.2:
+            self._set_pro_visible(False)
+
+    def _on_pro_scroll_drag_begin(self, _gesture: Gtk.GestureDrag, start_x: float, start_y: float) -> None:
+        self._pro_drag_dismissed = False
+        vadj = self.pro_scroll.get_vadjustment()
+        self._pro_drag_at_top = vadj is None or vadj.get_value() <= 1.0
+        picked = self.pro_scroll.pick(start_x, start_y, Gtk.PickFlags.DEFAULT)
+        self._pro_drag_on_scale = self._is_inside_scale(picked)
+
+    def _on_pro_scroll_drag_update(self, gesture: Gtk.GestureDrag, offset_x: float, offset_y: float) -> None:
+        vadj = self.pro_scroll.get_vadjustment()
+        at_top = vadj is None or vadj.get_value() <= 1.0
+        if (
+            self.pro_revealer.get_reveal_child()
+            and not self._pro_drag_dismissed
+            and self._pro_drag_at_top
+            and not self._pro_drag_on_scale
+            and at_top
+            and offset_y >= 48.0
+            and offset_y > abs(offset_x) * 1.4
+        ):
+            self._pro_drag_dismissed = True
+            gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+            self._set_pro_visible(False)
+
+    def _on_pro_scroll_swipe(self, _gesture: Gtk.GestureSwipe, vx: float, vy: float) -> None:
+        vadj = self.pro_scroll.get_vadjustment()
+        at_top = vadj is None or vadj.get_value() <= 1.0
+        if (
+            self.pro_revealer.get_reveal_child()
+            and self._pro_drag_at_top
+            and not self._pro_drag_on_scale
+            and at_top
+            and vy > 280.0
+            and vy > abs(vx) * 1.4
+        ):
+            self._set_pro_visible(False)
 
     def _on_cycle_zoom(self, *_args) -> None:
         steps = [1.0, 1.5, 2.0, 3.0]

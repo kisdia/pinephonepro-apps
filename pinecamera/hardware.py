@@ -87,9 +87,9 @@ class CameraInfo:
             if eff == "normal":
                 return "vertical-flip" if mirrored else "rotate-180"
             if eff == "left-up":
-                return "upper-right-diagonal" if mirrored else "counterclockwise"
+                return "upper-right-diagonal" if mirrored else "clockwise"
             if eff == "right-up":
-                return "upper-left-diagonal" if mirrored else "clockwise"
+                return "upper-left-diagonal" if mirrored else "counterclockwise"
             if eff == "bottom-up":
                 return "horizontal-flip" if mirrored else "none"
 

@@ -1,0 +1,29 @@
+--- a/drivers/power/supply/rk818_battery.c	2025-08-12 09:23:48.646344000 +0200
++++ b/drivers/power/supply/rk818_battery.c	2025-09-01 06:11:10.117063000 +0200
+@@ -2222,7 +2222,7 @@
+ 	    di->voltage_avg, sleep_sec / 60);
+ 
+ 	if (di->voltage_relax >= di->voltage_avg) {
+-		rk818_bat_relax_vol_calib(di);
++		//rk818_bat_relax_vol_calib(di); // TK: this messes up rsoc
+ 		rk818_bat_restart_relax(di);
+ 		rk818_bat_relife_age_flag(di);
+ 		ocv_soc_updated = true;
+@@ -2912,7 +2912,7 @@
+ 			val->intval = 0;
+ 		break;
+ 	case POWER_SUPPLY_PROP_CAPACITY:
+-		val->intval = di->dsoc;
++		val->intval = di->rsoc; // TK: dsoc under-reads capacity, so use rsoc
+ 		if (di->pdata->bat_mode == MODE_MISSING)
+ 			val->intval = 100;
+ 		break;
+@@ -2924,7 +2924,7 @@
+ 	case POWER_SUPPLY_PROP_STATUS:
+ 		if (di->pdata->bat_mode == MODE_MISSING)
+ 			val->intval = POWER_SUPPLY_STATUS_FULL;
+-		else if (di->dsoc == 100)
++		else if (di->rsoc == 100) // TK: patch from theblindearthican to fix battery capacity on resume from suspend
+ 			val->intval = POWER_SUPPLY_STATUS_FULL;
+ 		else if (rk818_bat_get_charge_state(di))
+ 			val->intval = POWER_SUPPLY_STATUS_CHARGING;

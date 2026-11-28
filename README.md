@@ -46,10 +46,15 @@ Lightweight, hardware-accelerated YouTube app built directly on GStreamer (`rkvd
 ### 6. PineIDE (`org.pinephone.PineIDE`)
 Lightweight, native GTK4 + Libadwaita mobile Gemini IDE built around `GtkSourceView 5`, `VTE 4`, PipeWire audio, and PipeWire `libcamera`:
 - **Multimodal Gemini Chat & Tool Agent (`pineide`)**: supports text prompts, open editor file context, multi-turn function calling (`list_files`, `read_file`, `write_file`, `edit_file`, `run_command`), and automatic editor reload
-- **Push-to-Talk Voice Input**: hold the mic button to record 16 kHz mono WAV via PipeWire (`parecord` / `pw-record`) and release to send natively to Gemini or transcribe into the prompt box
+- **Push-to-Talk Voice Input**: hold the mic button to record 16 kHz mono WAV via PipeWire (`pw-record` / `parecord`) and release to send natively to Gemini or transcribe into the prompt box
 - **Direct Camera Input**: in-app PipeWire + `gtk4paintablesink` camera capture modal (with rear/front camera switch and file picker fallback) that attaches live photos straight into Gemini prompts
 - **Session-Only Root (`sudo`) Mode**: verify and hold a user-entered root/sudo password strictly in memory (never written to disk, never sent to Gemini), with per-command confirmation dialogs
 - **Syntax Editor & Embedded Terminal**: `GtkSourceView 5` editor + `VTE 4` bash terminal with mobile quick-key strip (`Ctrl+C`, `Tab`, `Esc`, arrows)
+
+## Documentation & Kernel Patches
+
+- **Full Replication & System Tuning Guide**: [`SETUP_AND_TUNING.md`](SETUP_AND_TUNING.md) — covers package cleanup, `schedutil`, ZRAM, EarlyOOM, journald limits, GeoClue2/Polkit rules, Docker-compatible hotspot NAT forwarding, Phosh quick settings, and wallpapers.
+- **Battery & Suspend Kernel Patches**: [`patches/README.md`](patches/README.md) — archives `dwc3_core.patch` and `rk818_battery.patch` alongside a hardware telemetry assessment and recommended kernel improvements.
 
 ## Dependencies (Debian / Mobian / Armbian)
 

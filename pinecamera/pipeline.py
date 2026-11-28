@@ -222,7 +222,7 @@ class CameraPipeline:
                 was_running = self._pipeline is not None
                 self._stop_locked()
                 if was_running:
-                    time.sleep(0.12)
+                    time.sleep(0.40)
             GLib.idle_add(_finish_on_main)
 
         threading.Thread(target=_worker, daemon=True).start()
@@ -342,6 +342,7 @@ class CameraPipeline:
                     pass
             self._pipeline.set_state(Gst.State.NULL)
             self._pipeline.get_state(1 * Gst.SECOND)
+            bus = None
             self._pipeline = None
         self._crop_elem = None
         self._bal_elem = None
@@ -515,7 +516,7 @@ class CameraPipeline:
             if self._closing.is_set():
                 return None
             self._stop_locked()
-            time.sleep(0.35)
+            time.sleep(0.40)
             w, h = map(int, self.resolution.split("x"))
             flip_method = self.get_effective_flip_method(cam)
             out_w, out_h = self._oriented_dimensions(cam, w, h)
@@ -565,6 +566,9 @@ class CameraPipeline:
                         if still_pipe is not None:
                             still_pipe.set_state(Gst.State.NULL)
                             still_pipe.get_state(1 * Gst.SECOND)
+                        appsink = None
+                        bus = None
+                        still_pipe = None
 
                     if best_frame is not None or self._closing.is_set():
                         break
@@ -573,7 +577,7 @@ class CameraPipeline:
             finally:
                 if strobe_used and flash_mode != "torch":
                     self.flash.strobe_off()
-                time.sleep(0.15)
+                time.sleep(0.55)
 
         # Restore live preview outside self._lock so GTK main thread can acquire self._lock cleanly
         self._restore_preview_on_main(cam)

@@ -804,9 +804,9 @@ class CameraWindow(Adw.ApplicationWindow):
             return True
         now = time.monotonic()
         if (
-            now - self.pipeline._preview_started_at > 4.5
-            and now - self.pipeline._last_frame_monotonic > 4.5
-            and self._watchdog_recoveries < 2
+            now - self.pipeline._preview_started_at > 2.8
+            and now - self.pipeline._last_frame_monotonic > 2.8
+            and self._watchdog_recoveries < 3
         ):
             self._watchdog_recoveries += 1
             self.pipeline.start_preview_async(

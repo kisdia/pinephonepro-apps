@@ -61,8 +61,15 @@ Lightweight GTK4 + Libadwaita Nextcloud CalDAV & local calendar (`requests` + `x
 - Auto-detects `~/.config/pinecloud/config.json` Nextcloud server URL, discovers calendars via `/.well-known/caldav` -> `/remote.php/dav/`, and syncs `VEVENT`s + `RRULE` recurrences
 - Mobile Today, Month (`Gtk.Calendar` event marks), and 30-day Agenda views, plus full event create/edit/delete sync (`PUT`/`DELETE`) and offline local calendar support
 
+### 9. PineWhatsApp (`org.pinephone.PineWhatsApp`)
+Lightweight GTK4 + Libadwaita + WebKitGTK 6.0 WhatsApp Web client tailored for the 360×680 portrait display:
+- Isolated persistent SQLite cookies/credentials (`~/.local/share/pinewhatsapp/`), Chrome desktop UA compatibility, and `WEBKIT_DISABLE_DMABUF_RENDERER=1` stability on RK3399 Panfrost
+- Injected **Mobile Fit** responsive CSS + Back-to-Chats HeaderBar toggle so chat lists and threads fit portrait screens cleanly without hiding the QR / phone-number linking screen
+- Native unread count subtitle, Phosh notifications, per-prompt camera/mic WebRTC permissions, `~/Downloads` attachment saving, and external link dispatch to default browser
+
 ## Documentation & Kernel Patches
 
+- **New Phone Deployment Guide**: [`DEPLOYMENT.md`](DEPLOYMENT.md) — complete step-by-step setup instructions for flashing/provisioning a fresh Mobian Trixie PinePhone Pro from scratch.
 - **Full Replication & System Tuning Guide**: [`SETUP_AND_TUNING.md`](SETUP_AND_TUNING.md) — covers package cleanup, `schedutil`, ZRAM, EarlyOOM, journald limits, GeoClue2/Polkit rules, Docker-compatible hotspot NAT forwarding, Phosh quick settings, and wallpapers.
 - **Battery & Suspend Kernel Patches**: [`patches/README.md`](patches/README.md) — archives `dwc3_core.patch` and `rk818_battery.patch` alongside a hardware telemetry assessment and recommended kernel improvements.
 
@@ -86,4 +93,4 @@ chmod +x install.sh
 ./install.sh
 ```
 
-Then launch `PineCamera`, `PineNav`, `Nextcloud`, `Nextcloud Talk`, `VPN & Hotspot`, `PineTube`, `PineIDE`, `PineMail`, or `PineCal` from Phosh or via CLI (`pinecamera`, `pinenav`, `pinecloud`, `pinetalk`, `pinenet`, `pinetube`, `pineide`, `pinemail`, `pinecal`).
+Then launch `PineCamera`, `PineNav`, `Nextcloud`, `Nextcloud Talk`, `VPN & Hotspot`, `PineTube`, `PineIDE`, `PineMail`, `PineCal`, or `PineWhatsApp` from Phosh or via CLI (`pinecamera`, `pinenav`, `pinecloud`, `pinetalk`, `pinenet`, `pinetube`, `pineide`, `pinemail`, `pinecal`, `pinewhatsapp`). See [`DEPLOYMENT.md`](DEPLOYMENT.md) for a full new-phone walkthrough.

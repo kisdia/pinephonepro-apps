@@ -2,6 +2,8 @@
 
 Complete reproducible documentation of all OS cleanups, system tuning, permissions, Phosh UI customizations, custom native apps, and kernel patches applied on this **Pine64 PinePhone Pro** running **Mobian (Debian 13 Trixie / `aarch64`)** with **Phosh (Wayland)**.
 
+> For a single end-to-end checklist tailored to provisioning a brand-new PinePhone Pro from scratch, see [`DEPLOYMENT.md`](DEPLOYMENT.md).
+
 ---
 
 ## 1. Remove Duplicate / Problematic Preinstalled Apps
@@ -163,6 +165,8 @@ chmod +x install.sh
    - Pure-stdlib `imaplib` + `smtplib` + MIME parser + zero-WebKit HTML-to-text converter backed by SQLite UID caching (`~/.local/share/pinemail/pinemail.db`) and `0600` multi-account storage.
 8. **PineCal (`pinecal/`)**:
    - Lightweight Nextcloud CalDAV (`/.well-known/caldav` -> `/remote.php/dav/`) + `icalendar`/`dateutil.rrule` recurrence engine with SQLite offline cache, auto-inheriting server URLs from `~/.config/pinecloud/config.json`.
+9. **PineWhatsApp (`pinewhatsapp/`)**:
+   - Isolated WebKitGTK 6.0 session with persistent SQLite cookies, `WEBKIT_DISABLE_DMABUF_RENDERER=1` stability, injected Mobile Fit stylesheet/script for 360px chat navigation, external link dispatch via `Gtk.UriLauncher`, and Phosh notifications.
 
 ---
 

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=PineWhatsApp
+GenericName=WhatsApp Messenger
+Comment=Lightweight WebKitGTK WhatsApp Web client for PinePhone Pro
+Exec=/usr/local/bin/pinewhatsapp
+Icon=org.pinephone.PineWhatsApp
+Terminal=false
+Categories=Network;
+Keywords=whatsapp;chat;messaging;calls;pinephone;
+StartupNotify=true
+X-Purism-FormFactor=Workstation;Mobile;

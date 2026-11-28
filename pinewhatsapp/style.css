@@ -1,0 +1,20 @@
+.pinewa-progress {
+    min-height: 2px;
+}
+
+.pinewa-progress trough {
+    min-height: 2px;
+    background-color: transparent;
+}
+
+.pinewa-progress progress {
+    min-height: 2px;
+    background-color: #25d366;
+}
+
+.fullscreen-exit-btn {
+    margin: 12px;
+    border-radius: 99px;
+    background-color: alpha(#000000, 0.72);
+    color: #ffffff;
+}

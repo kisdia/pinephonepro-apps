@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=PineIDE
+Comment=Lightweight Gemini IDE with Push-to-Talk Voice, Camera & Root Tools
+Exec=/usr/local/bin/pineide %F
+Icon=org.pinephone.PineIDE
+Terminal=false
+Categories=Development;
+Keywords=Gemini;IDE;AI;Voice;Camera;Code;Terminal;
+StartupNotify=true
+StartupWMClass=org.pinephone.PineIDE
+X-Purism-FormFactor=Workstation;Mobile;

@@ -1,0 +1,372 @@
+"""Lightweight REST client & tool-calling agent loop for Google Gemini."""
+
+from __future__ import annotations
+
+import base64
+import os
+import threading
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+import requests
+
+from .sudo_manager import SudoSession
+
+
+GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+
+SYSTEM_PROMPT = (
+    "You are PineIDE Assistant running natively on the user's PinePhone Pro (Debian/Mobian ARM64). "
+    "You help inspect, write, debug, and run code or system tasks in the active workspace. "
+    "Use the provided tools when you need to inspect or modify files or run shell commands. "
+    "Only pass use_sudo=true when root privileges are genuinely required. "
+    "When answering voice or camera inputs, be concise, practical, and direct."
+)
+
+TOOL_DECLARATIONS = [
+    {
+        "function_declarations": [
+            {
+                "name": "list_files",
+                "description": "List files and directories inside a path relative to workspace or absolute.",
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "path": {"type": "STRING", "description": "Directory path (defaults to workspace root)."},
+                    },
+                },
+            },
+            {
+                "name": "read_file",
+                "description": "Read a text file with line numbers.",
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "path": {"type": "STRING", "description": "File path relative to workspace or absolute."},
+                        "start_line": {"type": "INTEGER", "description": "1-based start line (default 1)."},
+                        "end_line": {"type": "INTEGER", "description": "1-based end line (default 250)."},
+                    },
+                    "required": ["path"],
+                },
+            },
+            {
+                "name": "write_file",
+                "description": "Create or overwrite a text file cleanly.",
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "path": {"type": "STRING", "description": "Destination file path."},
+                        "content": {"type": "STRING", "description": "Full text content to write."},
+                    },
+                    "required": ["path", "content"],
+                },
+            },
+            {
+                "name": "edit_file",
+                "description": "Replace an exact target snippet inside an existing file.",
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "path": {"type": "STRING", "description": "Target file path."},
+                        "target": {"type": "STRING", "description": "Exact existing text to replace."},
+                        "replacement": {"type": "STRING", "description": "Replacement text."},
+                    },
+                    "required": ["path", "target", "replacement"],
+                },
+            },
+            {
+                "name": "run_command",
+                "description": "Run a bash command in the active workspace. Set use_sudo=true only for root tasks.",
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "command": {"type": "STRING", "description": "Bash command line to run."},
+                        "use_sudo": {"type": "BOOLEAN", "description": "Whether to execute via sudo with unlocked root session."},
+                    },
+                    "required": ["command"],
+                },
+            },
+        ]
+    }
+]
+
+
+@dataclass
+class AgentResult:
+    text: str
+    tool_logs: List[str] = field(default_factory=list)
+
+
+def _resolve_path(raw: str, workspace: str) -> Path:
+    p = Path(os.path.expanduser((raw or "").strip() or workspace))
+    if not p.is_absolute():
+        p = Path(workspace) / p
+    return p.resolve()
+
+
+class GeminiSession:
+    """Maintains multi-turn conversation history and runs Gemini REST + tool calls."""
+
+    def __init__(self, sudo_session: SudoSession) -> None:
+        self.sudo = sudo_session
+        self.history: List[Dict[str, Any]] = []
+        self._lock = threading.Lock()
+
+    def clear(self) -> None:
+        with self._lock:
+            self.history.clear()
+
+    def _execute_tool(
+        self,
+        name: str,
+        args: Dict[str, Any],
+        workspace: str,
+        confirm_sudo: bool,
+        on_confirm_sudo: Optional[Callable[[str], bool]],
+        on_file_changed: Optional[Callable[[str], None]],
+    ) -> Tuple[Dict[str, Any], str]:
+        try:
+            if name == "list_files":
+                target = _resolve_path(str(args.get("path") or ""), workspace)
+                if not target.is_dir():
+                    return {"error": f"Not a directory: {target}"}, f"list_files({target}) -> error"
+                entries = []
+                for item in sorted(target.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower()))[:150]:
+                    entries.append(item.name + ("/" if item.is_dir() else ""))
+                return {"path": str(target), "entries": entries}, f"list_files({target}) -> {len(entries)} items"
+
+            if name == "read_file":
+                target = _resolve_path(str(args.get("path") or ""), workspace)
+                if not target.is_file():
+                    return {"error": f"File not found: {target}"}, f"read_file({target}) -> missing"
+                lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+                s = max(1, int(args.get("start_line") or 1))
+                e = max(s, int(args.get("end_line") or (s + 249)))
+                chunk = "\n".join(f"{i}: {lines[i - 1]}" for i in range(s, min(e, len(lines)) + 1))
+                return {"path": str(target), "total_lines": len(lines), "content": chunk[:20000]}, f"read_file({target.name}, L{s}-{min(e, len(lines))})"
+
+            if name == "write_file":
+                target = _resolve_path(str(args.get("path") or ""), workspace)
+                content = str(args.get("content") or "")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(content, encoding="utf-8")
+                if on_file_changed:
+                    on_file_changed(str(target))
+                return {"ok": True, "path": str(target), "bytes": len(content.encode("utf-8"))}, f"write_file({target.name})"
+
+            if name == "edit_file":
+                target = _resolve_path(str(args.get("path") or ""), workspace)
+                if not target.is_file():
+                    return {"error": f"File not found: {target}"}, f"edit_file({target}) -> missing"
+                old = target.read_text(encoding="utf-8")
+                tgt = str(args.get("target") or "")
+                rep = str(args.get("replacement") or "")
+                if not tgt or tgt not in old:
+                    return {"error": "Target text not found in file."}, f"edit_file({target.name}) -> target missing"
+                new_text = old.replace(tgt, rep, 1)
+                target.write_text(new_text, encoding="utf-8")
+                if on_file_changed:
+                    on_file_changed(str(target))
+                return {"ok": True, "path": str(target)}, f"edit_file({target.name})"
+
+            if name == "run_command":
+                cmd = str(args.get("command") or "")
+                use_sudo = bool(args.get("use_sudo", False))
+                if use_sudo:
+                    if not self.sudo.is_unlocked:
+                        return {
+                            "error": "Root session is locked. Ask the user to tap Root in the top bar and unlock sudo first."
+                        }, f"sudo `{cmd}` -> locked"
+                    if confirm_sudo and on_confirm_sudo is not None:
+                        approved = on_confirm_sudo(cmd)
+                        if not approved:
+                            return {"error": "User declined sudo command execution."}, f"sudo `{cmd}` -> declined"
+                rc, out = self.sudo.run_command(cmd, cwd=workspace, use_sudo=use_sudo)
+                prefix = "sudo " if use_sudo else ""
+                preview = out[:160].replace("\n", " ")
+                return {"exit_code": rc, "output": out}, f"{prefix}`{cmd}` (rc={rc}) {preview}"
+
+            return {"error": f"Unknown tool: {name}"}, f"{name} -> unknown"
+        except Exception as exc:
+            return {"error": str(exc)}, f"{name} -> error: {exc}"
+
+    def _post_generate(self, api_key: str, model: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        url = GEMINI_ENDPOINT.format(model=model)
+        resp = requests.post(
+            url,
+            headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+            json=payload,
+            timeout=75.0,
+        )
+        if resp.status_code >= 400:
+            try:
+                msg = resp.json().get("error", {}).get("message") or resp.text
+            except Exception:
+                msg = resp.text
+            raise RuntimeError(f"Gemini API HTTP {resp.status_code}: {msg[:400]}")
+        return resp.json()
+
+    def build_user_parts(
+        self,
+        prompt_text: str = "",
+        images_jpeg: Optional[List[bytes]] = None,
+        audio_wav: Optional[bytes] = None,
+        open_file_context: Optional[Tuple[str, str]] = None,
+    ) -> List[Dict[str, Any]]:
+        parts: List[Dict[str, Any]] = []
+        txt_blocks: List[str] = []
+        if open_file_context and open_file_context[0]:
+            fpath, fcontent = open_file_context
+            txt_blocks.append(f"[Currently open file: {fpath}]\n```\n{fcontent[:12000]}\n```")
+        if prompt_text.strip():
+            txt_blocks.append(prompt_text.strip())
+        elif audio_wav and not txt_blocks:
+            txt_blocks.append("Listen to the attached voice request carefully and respond or take action with your tools.")
+        elif images_jpeg and not txt_blocks:
+            txt_blocks.append("Analyze the attached camera image(s) carefully.")
+
+        if txt_blocks:
+            parts.append({"text": "\n\n".join(txt_blocks)})
+
+        for img_bytes in images_jpeg or []:
+            parts.append(
+                {
+                    "inline_data": {
+                        "mime_type": "image/jpeg",
+                        "data": base64.b64encode(img_bytes).decode("ascii"),
+                    }
+                }
+            )
+        if audio_wav:
+            parts.append(
+                {
+                    "inline_data": {
+                        "mime_type": "audio/wav",
+                        "data": base64.b64encode(audio_wav).decode("ascii"),
+                    }
+                }
+            )
+        return parts
+
+    def send_turn(
+        self,
+        api_key: str,
+        model: str,
+        workspace: str,
+        user_parts: List[Dict[str, Any]],
+        confirm_sudo: bool = True,
+        on_confirm_sudo: Optional[Callable[[str], bool]] = None,
+        on_file_changed: Optional[Callable[[str], None]] = None,
+        on_tool_step: Optional[Callable[[str], None]] = None,
+        cancel_event: Optional[threading.Event] = None,
+        max_tool_rounds: int = 8,
+    ) -> AgentResult:
+        if not api_key:
+            raise ValueError("Gemini API key is not configured. Tap Settings to enter your API key.")
+        if not user_parts:
+            raise ValueError("Nothing to send.")
+
+        with self._lock:
+            contents = list(self.history[-16:])
+            contents.append({"role": "user", "parts": user_parts})
+
+        tool_logs: List[str] = []
+        final_texts: List[str] = []
+
+        for _round in range(max_tool_rounds):
+            if cancel_event and cancel_event.is_set():
+                raise RuntimeError("Cancelled by user.")
+
+            payload = {
+                "system_instruction": {"parts": [{"text": SYSTEM_PROMPT + f"\nActive workspace: {workspace}"}]},
+                "contents": contents,
+                "tools": TOOL_DECLARATIONS,
+            }
+            data = self._post_generate(api_key, model, payload)
+            cands = data.get("candidates") or []
+            if not cands:
+                raise RuntimeError("Gemini returned no response candidates.")
+
+            model_content = cands[0].get("content") or {"role": "model", "parts": []}
+            model_parts = model_content.get("parts") or []
+            contents.append(model_content)
+
+            fn_calls = [p["functionCall"] for p in model_parts if isinstance(p, dict) and "functionCall" in p]
+            texts = [str(p["text"]) for p in model_parts if isinstance(p, dict) and "text" in p and str(p["text"]).strip()]
+            if texts:
+                final_texts = texts
+
+            if not fn_calls:
+                break
+
+            tool_response_parts = []
+            for fc in fn_calls:
+                if cancel_event and cancel_event.is_set():
+                    raise RuntimeError("Cancelled by user.")
+                fname = str(fc.get("name") or "")
+                fargs = fc.get("args") if isinstance(fc.get("args"), dict) else {}
+                res_obj, log_line = self._execute_tool(
+                    name=fname,
+                    args=fargs,
+                    workspace=workspace,
+                    confirm_sudo=confirm_sudo,
+                    on_confirm_sudo=on_confirm_sudo,
+                    on_file_changed=on_file_changed,
+                )
+                tool_logs.append(log_line)
+                if on_tool_step:
+                    on_tool_step(log_line)
+                tool_response_parts.append(
+                    {
+                        "functionResponse": {
+                            "name": fname,
+                            "response": res_obj,
+                        }
+                    }
+                )
+            contents.append({"role": "user", "parts": tool_response_parts})
+
+        # Keep lightweight history (strip large inline audio/image blobs from archived user turns)
+        archived_user_parts = []
+        for p in user_parts:
+            if "text" in p:
+                archived_user_parts.append(p)
+            elif "inline_data" in p:
+                mime = p["inline_data"].get("mime_type", "media")
+                archived_user_parts.append({"text": f"[Attached {mime}]"})
+
+        reply_text = "\n\n".join(final_texts).strip() or "(Done.)"
+        with self._lock:
+            self.history.append({"role": "user", "parts": archived_user_parts})
+            self.history.append({"role": "model", "parts": [{"text": reply_text}]})
+            if len(self.history) > 20:
+                self.history = self.history[-20:]
+
+        return AgentResult(text=reply_text, tool_logs=tool_logs)
+
+    def transcribe_audio(self, api_key: str, model: str, wav_bytes: bytes) -> str:
+        if not api_key:
+            raise ValueError("Gemini API key is not configured.")
+        payload = {
+            "contents": [
+                {
+                    "role": "user",
+                    "parts": [
+                        {"text": "Transcribe this spoken prompt verbatim as plain text without commentary."},
+                        {
+                            "inline_data": {
+                                "mime_type": "audio/wav",
+                                "data": base64.b64encode(wav_bytes).decode("ascii"),
+                            }
+                        },
+                    ],
+                }
+            ]
+        }
+        data = self._post_generate(api_key, model, payload)
+        cands = data.get("candidates") or []
+        if not cands:
+            return ""
+        parts = (cands[0].get("content") or {}).get("parts") or []
+        return " ".join(str(p.get("text") or "").strip() for p in parts if "text" in p).strip()

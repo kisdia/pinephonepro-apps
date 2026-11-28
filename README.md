@@ -43,12 +43,20 @@ Lightweight, hardware-accelerated YouTube app built directly on GStreamer (`rkvd
 - Fast YouTube search, pasted-URL playback, local SQLite **Subscriptions** (synced concurrently via YouTube Atom RSS feeds), **Watch Later**, and **Watch History** with playback resume
 - Tap HUD overlay, seekbar, playback speed (`0.75×`–`2.0×`), background Audio-Only toggle, mini-player, and automatic screensaver inhibition during active video playback
 
+### 6. PineIDE (`org.pinephone.PineIDE`)
+Lightweight, native GTK4 + Libadwaita mobile Gemini IDE built around `GtkSourceView 5`, `VTE 4`, PipeWire audio, and PipeWire `libcamera`:
+- **Multimodal Gemini Chat & Tool Agent (`pineide`)**: supports text prompts, open editor file context, multi-turn function calling (`list_files`, `read_file`, `write_file`, `edit_file`, `run_command`), and automatic editor reload
+- **Push-to-Talk Voice Input**: hold the mic button to record 16 kHz mono WAV via PipeWire (`parecord` / `pw-record`) and release to send natively to Gemini or transcribe into the prompt box
+- **Direct Camera Input**: in-app PipeWire + `gtk4paintablesink` camera capture modal (with rear/front camera switch and file picker fallback) that attaches live photos straight into Gemini prompts
+- **Session-Only Root (`sudo`) Mode**: verify and hold a user-entered root/sudo password strictly in memory (never written to disk, never sent to Gemini), with per-command confirmation dialogs
+- **Syntax Editor & Embedded Terminal**: `GtkSourceView 5` editor + `VTE 4` bash terminal with mobile quick-key strip (`Ctrl+C`, `Tab`, `Esc`, arrows)
+
 ## Dependencies (Debian / Mobian / Armbian)
 
 ```bash
 sudo apt install \
   python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-shumate-1.0 gir1.2-webkit-6.0 \
-  gir1.2-gst-plugins-base-1.0 gir1.2-geoclue-2.0 \
+  gir1.2-gtksource-5 gir1.2-vte-3.91 gir1.2-gst-plugins-base-1.0 gir1.2-geoclue-2.0 \
   gstreamer1.0-tools gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-gtk4 \
   libcamera-tools libcamera-ipa v4l-utils libzbar0 wireguard-tools nodejs \
   python3-pil python3-numpy python3-opencv python3-requests python3-cairo python3-qrcode
@@ -62,4 +70,4 @@ chmod +x install.sh
 ./install.sh
 ```
 
-Then launch `PineCamera`, `PineNav`, `Nextcloud`, `Nextcloud Talk`, `VPN & Hotspot`, or `PineTube` from Phosh or via CLI (`pinecamera`, `pinenav`, `pinecloud`, `pinetalk`, `pinenet`, `pinetube`).
+Then launch `PineCamera`, `PineNav`, `Nextcloud`, `Nextcloud Talk`, `VPN & Hotspot`, `PineTube`, or `PineIDE` from Phosh or via CLI (`pinecamera`, `pinenav`, `pinecloud`, `pinetalk`, `pinenet`, `pinetube`, `pineide`).

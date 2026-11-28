@@ -836,6 +836,7 @@ class CameraWindow(Adw.ApplicationWindow):
         idx = dropdown.get_selected()
         if 0 <= idx < len(cam.supported_resolutions):
             res = cam.supported_resolutions[idx]
+            self._viewfinder_paused = False
 
             def _done(err: Optional[Exception]) -> None:
                 if err:
@@ -1336,7 +1337,7 @@ class CameraWindow(Adw.ApplicationWindow):
         else:
             if self._pause_timer_id is not None:
                 GLib.source_remove(self._pause_timer_id)
-            self._pause_timer_id = GLib.timeout_add(1500, self._pause_if_inactive)
+            self._pause_timer_id = GLib.timeout_add(3000, self._pause_if_inactive)
 
     def _pause_if_inactive(self) -> bool:
         self._pause_timer_id = None
@@ -1346,6 +1347,7 @@ class CameraWindow(Adw.ApplicationWindow):
             or self.pipeline.is_recording
             or self._capture_busy
             or self._countdown_active
+            or self.pro_revealer.get_reveal_child()
         ):
             return False
         self._viewfinder_paused = True

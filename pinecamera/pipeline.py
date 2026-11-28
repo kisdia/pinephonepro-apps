@@ -120,14 +120,8 @@ class CameraPipeline:
         self._last_frame_monotonic = time.monotonic()
 
     @staticmethod
-    def preview_resolution_for(still_res: str) -> str:
-        """Select a smooth live-viewfinder resolution matching still aspect ratio."""
-        try:
-            w, h = map(int, still_res.split("x"))
-            if h > 0 and (w / h) < 1.5:
-                return "1152x864"
-        except Exception:
-            pass
+    def preview_resolution_for(_still_res: str) -> str:
+        """Keep the live viewfinder on the fast, stable 1280x720 PipeWire stream."""
         return "1280x720"
 
     def start_preview(
@@ -239,19 +233,18 @@ class CameraPipeline:
         resolution: str,
         on_done: Optional[Callable[[Optional[Exception]], None]] = None,
     ) -> None:
-        """Update still capture resolution; only restarts preview if aspect ratio changes."""
+        """Update still capture resolution without tearing down the live viewfinder."""
         if resolution in camera.supported_resolutions:
             self.resolution = resolution
         else:
             self.resolution = camera.default_resolution
 
-        new_preview = self.preview_resolution_for(self.resolution)
-        if self._pipeline is not None and self.camera == camera and new_preview == self.preview_resolution:
-            if on_done:
-                on_done(None)
+        if self._pipeline is None or self.camera != camera:
+            self.start_preview_async(camera, resolution=self.resolution, on_done=on_done)
             return
 
-        self.start_preview_async(camera, resolution=self.resolution, on_done=on_done)
+        if on_done:
+            on_done(None)
 
     def _launch_pipeline(self, pipe_desc: str, async_play: bool = True) -> None:
         pipe = Gst.parse_launch(pipe_desc)

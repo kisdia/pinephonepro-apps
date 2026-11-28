@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import os
 import shutil
 import subprocess
@@ -347,6 +348,7 @@ class CameraPipeline:
         self._crop_elem = None
         self._bal_elem = None
         self._sink_elem = None
+        gc.collect()
 
     def stop(self) -> None:
         """Cancel pending async transitions and tear down the active GStreamer pipeline safely."""
@@ -516,7 +518,7 @@ class CameraPipeline:
             if self._closing.is_set():
                 return None
             self._stop_locked()
-            time.sleep(0.40)
+            time.sleep(0.35)
             w, h = map(int, self.resolution.split("x"))
             flip_method = self.get_effective_flip_method(cam)
             out_w, out_h = self._oriented_dimensions(cam, w, h)
@@ -550,25 +552,32 @@ class CameraPipeline:
                         target_frames = 2
                         got = 0
                         deadline = time.monotonic() + 4.5
+                        smp = None
+                        msg = None
                         while got < target_frames and time.monotonic() < deadline:
                             if self._closing.is_set():
                                 break
                             msg = bus.timed_pop_filtered(20 * Gst.MSECOND, Gst.MessageType.ERROR)
                             if msg is not None:
+                                msg = None
                                 break
                             smp = appsink.emit("try-pull-sample", 300 * Gst.MSECOND)
                             if smp is not None:
                                 extracted = self._extract_rgb_from_sample(smp)
+                                smp = None
                                 if extracted is not None:
                                     best_frame = extracted
                                     got += 1
                     finally:
+                        smp = None
+                        msg = None
                         if still_pipe is not None:
                             still_pipe.set_state(Gst.State.NULL)
                             still_pipe.get_state(1 * Gst.SECOND)
                         appsink = None
                         bus = None
                         still_pipe = None
+                        gc.collect()
 
                     if best_frame is not None or self._closing.is_set():
                         break
@@ -577,7 +586,7 @@ class CameraPipeline:
             finally:
                 if strobe_used and flash_mode != "torch":
                     self.flash.strobe_off()
-                time.sleep(0.55)
+                time.sleep(0.35)
 
         # Restore live preview outside self._lock so GTK main thread can acquire self._lock cleanly
         self._restore_preview_on_main(cam)

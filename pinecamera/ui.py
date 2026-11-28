@@ -8,6 +8,7 @@ import signal
 import subprocess
 import threading
 import time
+import urllib.parse
 from typing import Optional
 
 import cairo
@@ -33,7 +34,7 @@ from .hardware import (
     play_shutter_sound,
 )
 from .pipeline import PICTURES_DIR, VIDEOS_DIR, CameraPipeline
-from .qr import QRScanner
+from .qr import QRScanner, extract_web_url
 
 
 class GalleryDialog(Adw.Dialog):
@@ -238,6 +239,7 @@ class CameraWindow(Adw.ApplicationWindow):
         self.timer_seconds = 0  # 0 | 3 | 5 | 10
         self.grid_mode = "off"  # "off" | "thirds" | "cross"
         self.qr_enabled = True
+        self.qr_auto_open = True
         self.gps_enabled = True
         self.shutter_sound_enabled = True
         self.mic_enabled = True
@@ -259,6 +261,11 @@ class CameraWindow(Adw.ApplicationWindow):
         self._cleaned_up = False
         self._watchdog_recoveries = 0
         self._last_qr_text: str = ""
+        self._last_qr_url: Optional[str] = None
+        self._last_opened_qr_url: str = ""
+        self._last_opened_qr_time: float = 0.0
+        self._qr_scan_busy = False
+        self._qr_hit_until = 0.0
         self._focus_reticle: Optional[tuple[float, float, float, str]] = None
         self._zoom_gesture_base = 1.0
         self._is_landscape: Optional[bool] = None
@@ -453,7 +460,8 @@ class CameraWindow(Adw.ApplicationWindow):
 
         self.qr_copy_btn = Gtk.Button(label="Copy")
         self.qr_copy_btn.connect("clicked", self._on_qr_copy)
-        self.qr_open_btn = Gtk.Button(label="Open")
+        self.qr_open_btn = Gtk.Button(label="Open Link")
+        self.qr_open_btn.add_css_class("qr-open-btn")
         self.qr_open_btn.connect("clicked", self._on_qr_open)
         qr_close_btn = Gtk.Button(icon_name="window-close-symbolic")
         qr_close_btn.connect("clicked", lambda *_: self.qr_banner.set_visible(False))
@@ -521,8 +529,13 @@ class CameraWindow(Adw.ApplicationWindow):
         self.video_mode_btn.add_css_class("mode-pill")
         self.video_mode_btn.connect("clicked", lambda *_: self._set_mode("video"))
 
+        self.qr_mode_btn = Gtk.Button(label="QR")
+        self.qr_mode_btn.add_css_class("mode-pill")
+        self.qr_mode_btn.connect("clicked", lambda *_: self._set_mode("qr"))
+
         self.mode_box.append(self.photo_mode_btn)
         self.mode_box.append(self.video_mode_btn)
+        self.mode_box.append(self.qr_mode_btn)
         self.deck.append(self.mode_box)
 
         # Shutter row/column: [Thumbnail/Gallery] [Shutter] [Switch Camera]
@@ -635,6 +648,13 @@ class CameraWindow(Adw.ApplicationWindow):
         toggles.append(self.mirror_check)
         toggles.append(self.gps_check)
         panel.append(toggles)
+
+        qr_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        qr_row.set_halign(Gtk.Align.CENTER)
+        self.qr_auto_open_check = Gtk.CheckButton(label="Auto-open QR links", active=True)
+        self.qr_auto_open_check.connect("toggled", lambda w: setattr(self, "qr_auto_open", w.get_active()))
+        qr_row.append(self.qr_auto_open_check)
+        panel.append(qr_row)
 
         return panel
 
@@ -1241,6 +1261,29 @@ class CameraWindow(Adw.ApplicationWindow):
             cr.line_to(cx, cy + 22)
             cr.stroke()
 
+        if self.mode == "qr":
+            box_sz = min(width, height) * 0.56
+            x0 = (width - box_sz) / 2.0
+            y0 = (height - box_sz) / 2.0
+            x1 = x0 + box_sz
+            y1 = y0 + box_sz
+            corner = max(18.0, box_sz * 0.16)
+            if time.monotonic() <= self._qr_hit_until:
+                cr.set_source_rgba(0.2, 0.9, 0.4, 0.95)
+            else:
+                cr.set_source_rgba(1.0, 1.0, 1.0, 0.78)
+            cr.set_line_width(3.0)
+            for cx, cy, dx, dy in (
+                (x0, y0, corner, corner),
+                (x1, y0, -corner, corner),
+                (x0, y1, corner, -corner),
+                (x1, y1, -corner, -corner),
+            ):
+                cr.move_to(cx + dx, cy)
+                cr.line_to(cx, cy)
+                cr.line_to(cx, cy + dy)
+            cr.stroke()
+
         if self._focus_reticle:
             nx, ny, exp, color = self._focus_reticle
             if time.monotonic() <= exp:
@@ -1254,23 +1297,58 @@ class CameraWindow(Adw.ApplicationWindow):
             else:
                 self._focus_reticle = None
 
+    def _restart_qr_timer(self, interval_ms: int) -> None:
+        if self._qr_timer_id is not None:
+            try:
+                GLib.source_remove(self._qr_timer_id)
+            except Exception:
+                pass
+            self._qr_timer_id = None
+        if self.cameras and not self._cleaned_up:
+            self._qr_timer_id = GLib.timeout_add(interval_ms, self._poll_qr_scan)
+
     def _set_mode(self, mode: str) -> None:
         if self.pipeline.is_recording or self._countdown_active:
             return
         self.mode = mode
+        for cls in ("shutter-inner-photo", "shutter-inner-video", "shutter-inner-qr"):
+            self.shutter_inner.remove_css_class(cls)
+        self.photo_mode_btn.remove_css_class("mode-active")
+        self.video_mode_btn.remove_css_class("mode-active")
+        self.qr_mode_btn.remove_css_class("mode-active")
+
         if mode == "photo":
             self.photo_mode_btn.add_css_class("mode-active")
-            self.video_mode_btn.remove_css_class("mode-active")
-            self.shutter_inner.remove_css_class("shutter-inner-video")
             self.shutter_inner.add_css_class("shutter-inner-photo")
-        else:
+            self.shutter_btn.set_tooltip_text("Capture")
+            self._restart_qr_timer(1200)
+        elif mode == "video":
             self.video_mode_btn.add_css_class("mode-active")
-            self.photo_mode_btn.remove_css_class("mode-active")
-            self.shutter_inner.remove_css_class("shutter-inner-photo")
             self.shutter_inner.add_css_class("shutter-inner-video")
+            self.shutter_btn.set_tooltip_text("Record Video")
+            self._restart_qr_timer(1200)
+        else:
+            self.qr_mode_btn.add_css_class("mode-active")
+            self.shutter_inner.add_css_class("shutter-inner-qr")
+            self.shutter_btn.set_tooltip_text("Scan QR Code")
+            if not self.qr_enabled:
+                self._on_toggle_qr()
+            # Reset debounce when switching to QR mode so scanning a code works immediately
+            self._last_opened_qr_url = ""
+            self._last_opened_qr_time = 0.0
+            self._restart_qr_timer(450)
+            GLib.idle_add(lambda: (self._poll_qr_scan(), False)[1])
+        self.grid_area.queue_draw()
 
     def _on_shutter_clicked(self, *_args) -> None:
         if not self.cameras or self._capture_busy:
+            return
+        if self.mode == "qr":
+            if self._last_qr_url and self.qr_banner.get_visible():
+                self._open_qr_url(self._last_qr_url)
+            else:
+                self._trigger_autofocus((0.5, 0.5))
+                self._poll_qr_scan()
             return
         if self.mode == "video":
             if self.pipeline.is_recording:
@@ -1396,29 +1474,69 @@ class CameraWindow(Adw.ApplicationWindow):
             self._show_toast(f"Saved {os.path.basename(out_path)}")
 
     def _poll_qr_scan(self) -> bool:
-        if self._viewfinder_paused or not self.qr_enabled or not self.qr_scanner.available or self.pipeline.is_recording:
+        if (
+            self._cleaned_up
+            or self._viewfinder_paused
+            or self._qr_scan_busy
+            or not self.qr_enabled
+            or not self.qr_scanner.available
+            or self.pipeline.is_recording
+        ):
             return True
         frame = self.pipeline.get_latest_frame_now()
         if not frame:
             return True
 
         rgb_bytes, w, h, _ = frame
+        self._qr_scan_busy = True
 
         def _scan() -> None:
-            hits = self.qr_scanner.scan_rgb_frame(rgb_bytes, w, h)
-            if hits:
-                _sym_type, text = hits[0]
-                GLib.idle_add(self._show_qr_result, text)
+            try:
+                hits = self.qr_scanner.scan_rgb_frame(rgb_bytes, w, h)
+                if hits:
+                    _sym_type, text = hits[0]
+                    GLib.idle_add(self._show_qr_result, text)
+            finally:
+                self._qr_scan_busy = False
 
         threading.Thread(target=_scan, daemon=True).start()
         return True
 
     def _show_qr_result(self, text: str) -> None:
         self._last_qr_text = text
-        self.qr_label.set_text(text)
-        is_url = text.startswith(("http://", "https://"))
-        self.qr_open_btn.set_visible(is_url)
+        web_url = extract_web_url(text)
+        self._last_qr_url = web_url
+        self.qr_label.set_text(web_url or text)
+        self.qr_open_btn.set_visible(web_url is not None)
         self.qr_banner.set_visible(True)
+        self._qr_hit_until = time.monotonic() + 0.8
+        self.grid_area.queue_draw()
+        GLib.timeout_add(850, lambda: self.grid_area.queue_draw() or False)
+
+        now = time.monotonic()
+        if (
+            self.mode == "qr"
+            and self.qr_auto_open
+            and web_url is not None
+            and (web_url != self._last_opened_qr_url or (now - self._last_opened_qr_time) >= 8.0)
+        ):
+            self._open_qr_url(web_url)
+
+    def _open_qr_url(self, url: str) -> None:
+        self._last_opened_qr_url = url
+        self._last_opened_qr_time = time.monotonic()
+        host = urllib.parse.urlsplit(url).hostname or url
+        self._show_toast(f"Opening {host}…")
+        try:
+            launcher = Gtk.UriLauncher.new(url)
+            launcher.launch(self, None, None, None)
+        except Exception:
+            subprocess.Popen(
+                ["xdg-open", url],
+                start_new_session=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
 
     def _on_qr_copy(self, *_args) -> None:
         if not self._last_qr_text:
@@ -1428,9 +1546,10 @@ class CameraWindow(Adw.ApplicationWindow):
         self._show_toast("Copied QR content")
 
     def _on_qr_open(self, *_args) -> None:
-        if not self._last_qr_text:
+        target = self._last_qr_url or extract_web_url(self._last_qr_text)
+        if not target:
             return
-        subprocess.Popen(["xdg-open", self._last_qr_text], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self._open_qr_url(target)
 
     def refresh_thumbnail(self) -> None:
         """Load the latest captured thumbnail in a background thread to keep preview smooth."""

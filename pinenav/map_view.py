@@ -340,8 +340,12 @@ class MapView(Gtk.Box):
         if visible is not None:
             self._regions_visible = visible
 
+        map_widget = self.simple_map.get_map()
         for layer in self._region_layers:
-            self.simple_map.remove_overlay_layer(layer)
+            try:
+                map_widget.remove_layer(layer)
+            except Exception:
+                self.simple_map.remove_overlay_layer(layer)
         self._region_layers.clear()
 
         if not self._regions_visible:
@@ -365,6 +369,9 @@ class MapView(Gtk.Box):
                 (min_lat, min_lon),
             ]:
                 layer.add_node(Shumate.Coordinate.new_full(lat, lon))
-            # Keep region outline beneath route & markers
-            self.simple_map.insert_overlay_layer(layer, 0)
+            # Keep region outline beneath route & markers using exported libshumate symbol
+            if getattr(self, "route_layer", None) is not None:
+                map_widget.insert_layer_behind(layer, self.route_layer)
+            else:
+                self.simple_map.add_overlay_layer(layer)
             self._region_layers.append(layer)

@@ -53,7 +53,11 @@ class PineNavApp(Adw.Application):
             self._css_loaded = True
 
         if self.window is None:
-            self.window = PineNavWindow(self, start_offline=self.start_offline)
+            try:
+                self.window = PineNavWindow(self, start_offline=self.start_offline)
+            except Exception:
+                self.quit()
+                raise
         self.window.present()
 
     def do_shutdown(self) -> None:

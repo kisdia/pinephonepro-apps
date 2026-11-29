@@ -76,6 +76,7 @@ extern GType g_type_register_static_simple(
     guint instance_size,
     GInstanceInitFunc instance_init,
     guint flags);
+extern gpointer g_object_new(GType object_type, const gchar *first_property_name, ...);
 extern void g_object_set(gpointer object, const gchar *first_property_name, ...);
 extern void g_object_unref(gpointer object);
 extern gulong g_signal_connect_data(
@@ -114,14 +115,10 @@ extern gpointer g_dbus_connection_call_finish(gpointer connection, gpointer res,
 
 /* GTK 3 */
 extern gpointer gtk_widget_get_parent(gpointer widget);
-extern void gtk_widget_show(gpointer widget);
 
-/* libphosh */
+/* /usr/libexec/phosh exported GType constructors (resolved dynamically without linking libphosh) */
 extern GType phosh_quick_setting_get_type(void);
-extern gpointer phosh_status_icon_new(void);
-extern void phosh_status_icon_set_icon_name(gpointer self, const gchar *icon_name);
-extern void phosh_status_icon_set_info(gpointer self, const gchar *info);
-extern void phosh_status_icon_set_icon_size(gpointer self, gint size);
+extern GType phosh_status_icon_get_type(void);
 
 static gboolean capture_pending = FALSE;
 
@@ -297,11 +294,13 @@ static void phosh_screenshot_quick_setting_init(gpointer instance, gpointer g_cl
 
     (void)g_class;
 
-    icon = phosh_status_icon_new();
-    phosh_status_icon_set_icon_name(icon, "screenshot-portrait-symbolic");
-    phosh_status_icon_set_info(icon, "Screenshot");
-    phosh_status_icon_set_icon_size(icon, 1); /* GTK_ICON_SIZE_MENU */
-    gtk_widget_show(icon);
+    icon = g_object_new(
+        phosh_status_icon_get_type(),
+        "icon-name", "screenshot-portrait-symbolic",
+        "info", "Screenshot",
+        "icon-size", 1, /* GTK_ICON_SIZE_MENU */
+        "visible", TRUE,
+        NULL);
 
     g_object_set(
         instance,

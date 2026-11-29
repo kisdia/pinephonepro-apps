@@ -25,6 +25,7 @@ from .youtube import (
     extract_video_id,
     fetch_subscription_feed,
     format_duration,
+    format_published_date,
     format_views,
     resolve_stream,
     search_videos,
@@ -69,6 +70,8 @@ class PineTubeWindow(Adw.ApplicationWindow):
         self._current_stream: Optional[StreamInfo] = None
         self._resolve_token = 0
         self._seeking = False
+        self._seek_debounce_id: Optional[int] = None
+        self._seek_guard_id: Optional[int] = None
         self._hud_visible = True
         self._hud_hide_timer_id: Optional[int] = None
         self._pos_timer_id: Optional[int] = None
@@ -393,10 +396,7 @@ class PineTubeWindow(Adw.ApplicationWindow):
         self.seek_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0.0, 100.0, 1.0)
         self.seek_scale.set_draw_value(False)
         self.seek_scale.set_hexpand(True)
-        seek_gesture = Gtk.GestureClick()
-        seek_gesture.connect("pressed", lambda *_: setattr(self, "_seeking", True))
-        seek_gesture.connect("released", self._on_seek_released)
-        self.seek_scale.add_controller(seek_gesture)
+        self.seek_scale.connect("change-value", self._on_seek_change_value)
 
         self.dur_label = Gtk.Label(label="0:00")
         self.dur_label.add_css_class("hud-time-label")
@@ -544,7 +544,15 @@ class PineTubeWindow(Adw.ApplicationWindow):
         title_lbl.add_css_class("heading")
         info_box.append(title_lbl)
 
-        parts = [p for p in (item.channel, format_views(item.view_count)) if p]
+        parts = [
+            p
+            for p in (
+                item.channel,
+                format_published_date(item.published),
+                format_views(item.view_count),
+            )
+            if p
+        ]
         if resume_pos >= 3.0:
             parts.append(f"Resume {format_duration(resume_pos)}")
         sub_lbl = Gtk.Label(
@@ -694,6 +702,7 @@ class PineTubeWindow(Adw.ApplicationWindow):
                     channel_id=b["channel_id"],
                     duration=b["duration"],
                     thumbnail_url=b["thumb_url"],
+                    published=b.get("published", ""),
                 )
                 self.bookmarks_box.append(self._build_video_card(item))
 
@@ -712,6 +721,7 @@ class PineTubeWindow(Adw.ApplicationWindow):
                     channel_id=h["channel_id"],
                     duration=h["duration"],
                     thumbnail_url=h["thumb_url"],
+                    published=h.get("published", ""),
                 )
                 self.history_box.append(self._build_video_card(item, resume_pos=float(h["position"] or 0.0)))
 
@@ -726,7 +736,10 @@ class PineTubeWindow(Adw.ApplicationWindow):
 
         self.hud_title.set_text(item.title)
         self.meta_title.set_text(item.title)
-        self.meta_channel.set_text(item.channel or "Loading…")
+        chan_text = " · ".join(
+            p for p in (item.channel, format_published_date(item.published)) if p
+        )
+        self.meta_channel.set_text(chan_text or "Loading…")
         self.desc_label.set_text("")
         self.codec_badge.set_text("Resolving…")
         self.audio_only_box.set_visible(self._audio_only)
@@ -772,6 +785,8 @@ class PineTubeWindow(Adw.ApplicationWindow):
             return False
 
         self._current_stream = stream
+        prev_pub = self._current_item.published if self._current_item else ""
+        published = stream.published or format_published_date(prev_pub)
         self._current_item = VideoItem(
             video_id=stream.video_id,
             title=stream.title,
@@ -780,12 +795,13 @@ class PineTubeWindow(Adw.ApplicationWindow):
             channel_url=stream.channel_url,
             duration=stream.duration,
             thumbnail_url=stream.thumbnail_url,
+            published=published,
             description=stream.description,
         )
 
         self.hud_title.set_text(stream.title)
         self.meta_title.set_text(stream.title)
-        self.meta_channel.set_text(stream.channel)
+        self.meta_channel.set_text(" · ".join(p for p in (stream.channel, published) if p))
         self.desc_label.set_text(stream.description[:3000] if stream.description else "No description.")
         self.codec_badge.set_text(f"{stream.resolution_label} · {stream.codec_label}".strip(" ·"))
         self.audio_only_box.set_visible(stream.is_audio_only)
@@ -801,6 +817,7 @@ class PineTubeWindow(Adw.ApplicationWindow):
             duration=stream.duration,
             thumb_url=stream.thumbnail_url,
             position=resume_pos,
+            published=published,
         )
 
         try:
@@ -849,6 +866,7 @@ class PineTubeWindow(Adw.ApplicationWindow):
                 item.channel_id,
                 item.duration,
                 item.thumbnail_url,
+                published=item.published,
             )
             self.toast_overlay.add_toast(Adw.Toast(title="Saved to Watch Later"))
         self._update_sub_bookmark_buttons(item.video_id, item.channel_id)
@@ -888,10 +906,52 @@ class PineTubeWindow(Adw.ApplicationWindow):
         self.speed_btn.set_label(f"{self._speed:g}×")
         self.player.set_rate(self._speed)
 
-    def _on_seek_released(self, *_args) -> None:
-        self._seeking = False
-        self.player.seek(self.seek_scale.get_value())
+    def _on_seek_change_value(
+        self,
+        _scale: Gtk.Scale,
+        scroll: Gtk.ScrollType,
+        value: float,
+    ) -> bool:
+        self._seeking = True
+        upper = self.seek_scale.get_adjustment().get_upper()
+        target = max(0.0, min(value, upper) if upper > 0 else value)
+        self.pos_label.set_text(format_duration(target) or "0:00")
         self._schedule_hud_autohide()
+
+        if self._seek_debounce_id is not None:
+            GLib.source_remove(self._seek_debounce_id)
+            self._seek_debounce_id = None
+        if self._seek_guard_id is not None:
+            GLib.source_remove(self._seek_guard_id)
+            self._seek_guard_id = None
+
+        if scroll in (
+            Gtk.ScrollType.STEP_BACKWARD,
+            Gtk.ScrollType.STEP_FORWARD,
+            Gtk.ScrollType.PAGE_BACKWARD,
+            Gtk.ScrollType.PAGE_FORWARD,
+            Gtk.ScrollType.START,
+            Gtk.ScrollType.END,
+        ):
+            self._commit_seek(target)
+        else:
+            self._seek_debounce_id = GLib.timeout_add(90, self._commit_seek, target)
+        return False
+
+    def _commit_seek(self, target: float) -> bool:
+        self._seek_debounce_id = None
+        if self._cleaned_up:
+            self._seeking = False
+            return False
+        self.player.seek(target)
+        self._seek_guard_id = GLib.timeout_add(350, self._clear_seek_guard)
+        self._schedule_hud_autohide()
+        return False
+
+    def _clear_seek_guard(self) -> bool:
+        self._seek_guard_id = None
+        self._seeking = False
+        return False
 
     def _exit_player_to_browse(self) -> None:
         self._save_current_progress()
@@ -1019,6 +1079,7 @@ class PineTubeWindow(Adw.ApplicationWindow):
                 duration=final_dur,
                 thumb_url=item.thumbnail_url,
                 position=pos,
+                published=item.published,
             )
 
     # ------------------------------------------------------------------
@@ -1087,7 +1148,7 @@ class PineTubeWindow(Adw.ApplicationWindow):
         self._cleaned_up = True
         self._save_current_progress()
         self._uninhibit_screensaver()
-        for attr in ("_hud_hide_timer_id", "_pos_timer_id"):
+        for attr in ("_hud_hide_timer_id", "_pos_timer_id", "_seek_debounce_id", "_seek_guard_id"):
             tid = getattr(self, attr, None)
             if tid is not None:
                 try:

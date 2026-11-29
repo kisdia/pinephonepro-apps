@@ -232,27 +232,33 @@ class PineTubePlayer:
         else:
             self.play()
 
-    def seek(self, seconds: float) -> None:
+    def seek(self, seconds: float) -> bool:
+        _, dur = self.query_position_duration()
+        target = max(0.0, float(seconds))
+        if dur > 0:
+            target = min(max(0.0, dur - 0.5), target)
         with self._lock:
             if self._pipeline is None:
-                return
-            pos_ns = max(0, int(float(seconds) * Gst.SECOND))
-            self._pipeline.seek(
-                self._rate,
-                Gst.Format.TIME,
-                Gst.SeekFlags.FLUSH | Gst.SeekFlags.KEY_UNIT,
-                Gst.SeekType.SET,
-                pos_ns,
-                Gst.SeekType.NONE,
-                -1,
+                return False
+            pos_ns = max(0, int(target * Gst.SECOND))
+            return bool(
+                self._pipeline.seek(
+                    self._rate,
+                    Gst.Format.TIME,
+                    Gst.SeekFlags.FLUSH | Gst.SeekFlags.KEY_UNIT,
+                    Gst.SeekType.SET,
+                    pos_ns,
+                    Gst.SeekType.NONE,
+                    -1,
+                )
             )
 
-    def seek_relative(self, delta_seconds: float) -> None:
+    def seek_relative(self, delta_seconds: float) -> bool:
         pos, dur = self.query_position_duration()
         target = max(0.0, pos + delta_seconds)
         if dur > 0:
-            target = min(dur - 0.5, target)
-        self.seek(target)
+            target = min(max(0.0, dur - 0.5), target)
+        return self.seek(target)
 
     def set_rate(self, rate: float) -> None:
         with self._lock:

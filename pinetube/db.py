@@ -58,6 +58,7 @@ class PineTubeDB:
                     duration INTEGER NOT NULL DEFAULT 0,
                     thumb_url TEXT NOT NULL DEFAULT '',
                     position REAL NOT NULL DEFAULT 0.0,
+                    published TEXT NOT NULL DEFAULT '',
                     watched_at REAL NOT NULL
                 )
                 """
@@ -71,10 +72,20 @@ class PineTubeDB:
                     channel_id TEXT NOT NULL DEFAULT '',
                     duration INTEGER NOT NULL DEFAULT 0,
                     thumb_url TEXT NOT NULL DEFAULT '',
+                    published TEXT NOT NULL DEFAULT '',
                     saved_at REAL NOT NULL
                 )
                 """
             )
+            for tbl in ("history", "bookmarks"):
+                cols = {
+                    row[1]
+                    for row in conn.execute(f"PRAGMA table_info({tbl})").fetchall()
+                }
+                if "published" not in cols:
+                    conn.execute(
+                        f"ALTER TABLE {tbl} ADD COLUMN published TEXT NOT NULL DEFAULT ''"
+                    )
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS prefs (
@@ -151,14 +162,15 @@ class PineTubeDB:
         duration: int = 0,
         thumb_url: str = "",
         position: float = 0.0,
+        published: str = "",
     ) -> None:
         if not video_id:
             return
         with self._lock, self._connect() as conn:
             conn.execute(
                 """
-                INSERT INTO history(video_id, title, channel, channel_id, duration, thumb_url, position, watched_at)
-                VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO history(video_id, title, channel, channel_id, duration, thumb_url, position, published, watched_at)
+                VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(video_id) DO UPDATE SET
                     title = CASE WHEN excluded.title != '' THEN excluded.title ELSE history.title END,
                     channel = CASE WHEN excluded.channel != '' THEN excluded.channel ELSE history.channel END,
@@ -166,6 +178,7 @@ class PineTubeDB:
                     duration = CASE WHEN excluded.duration > 0 THEN excluded.duration ELSE history.duration END,
                     thumb_url = CASE WHEN excluded.thumb_url != '' THEN excluded.thumb_url ELSE history.thumb_url END,
                     position = excluded.position,
+                    published = CASE WHEN excluded.published != '' THEN excluded.published ELSE history.published END,
                     watched_at = excluded.watched_at
                 """,
                 (
@@ -176,6 +189,7 @@ class PineTubeDB:
                     max(0, int(duration or 0)),
                     thumb_url or "",
                     max(0.0, float(position or 0.0)),
+                    published or "",
                     time.time(),
                 ),
             )
@@ -198,7 +212,7 @@ class PineTubeDB:
     def list_history(self, limit: int = 40) -> List[Dict[str, Any]]:
         with self._lock, self._connect() as conn:
             rows = conn.execute(
-                "SELECT video_id, title, channel, channel_id, duration, thumb_url, position, watched_at "
+                "SELECT video_id, title, channel, channel_id, duration, thumb_url, position, published, watched_at "
                 "FROM history ORDER BY watched_at DESC LIMIT ?",
                 (limit,),
             ).fetchall()
@@ -228,17 +242,19 @@ class PineTubeDB:
         channel_id: str = "",
         duration: int = 0,
         thumb_url: str = "",
+        published: str = "",
     ) -> None:
         if not video_id:
             return
         with self._lock, self._connect() as conn:
             conn.execute(
                 """
-                INSERT INTO bookmarks(video_id, title, channel, channel_id, duration, thumb_url, saved_at)
-                VALUES(?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO bookmarks(video_id, title, channel, channel_id, duration, thumb_url, published, saved_at)
+                VALUES(?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(video_id) DO UPDATE SET
                     title = excluded.title,
                     channel = excluded.channel,
+                    published = CASE WHEN excluded.published != '' THEN excluded.published ELSE bookmarks.published END,
                     saved_at = excluded.saved_at
                 """,
                 (
@@ -248,6 +264,7 @@ class PineTubeDB:
                     channel_id or "",
                     max(0, int(duration or 0)),
                     thumb_url or "",
+                    published or "",
                     time.time(),
                 ),
             )
@@ -259,7 +276,7 @@ class PineTubeDB:
     def list_bookmarks(self) -> List[Dict[str, Any]]:
         with self._lock, self._connect() as conn:
             rows = conn.execute(
-                "SELECT video_id, title, channel, channel_id, duration, thumb_url, saved_at "
+                "SELECT video_id, title, channel, channel_id, duration, thumb_url, published, saved_at "
                 "FROM bookmarks ORDER BY saved_at DESC"
             ).fetchall()
             return [dict(r) for r in rows]

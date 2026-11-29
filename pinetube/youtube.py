@@ -26,6 +26,35 @@ class VideoItem:
     description: str = ""
 
 
+def format_published_date(raw: str) -> str:
+    """Format YYYYMMDD or relative publish timestamps compactly for mobile cards."""
+    text = (raw or "").strip()
+    if not text:
+        return ""
+    if len(text) == 8 and text.isdigit():
+        try:
+            from datetime import datetime
+
+            dt = datetime.strptime(text, "%Y%m%d")
+            return f"{dt.strftime('%b')} {dt.day}, {dt.year}"
+        except ValueError:
+            return text
+    import re
+
+    cleaned = re.sub(r"^(?:Streamed|Premiered)\s+", "", text, flags=re.IGNORECASE)
+    replacements = (
+        (r"\s*years?\b", "y"),
+        (r"\s*months?\b", "mo"),
+        (r"\s*weeks?\b", "w"),
+        (r"\s*days?\b", "d"),
+        (r"\s*hours?\b", "h"),
+        (r"\s*minutes?\b", "m"),
+    )
+    for pattern, suffix in replacements:
+        cleaned = re.sub(pattern, suffix, cleaned, flags=re.IGNORECASE)
+    return cleaned
+
+
 @dataclass
 class StreamInfo:
     video_id: str
@@ -42,6 +71,7 @@ class StreamInfo:
     resolution_label: str = "720p"
     codec_label: str = ""
     is_audio_only: bool = False
+    published: str = ""
 
 
 _YT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
@@ -135,8 +165,72 @@ def _js_runtime_opts() -> dict:
     return {}
 
 
+def _fetch_search_published_map(query: str, timeout: float = 4.0) -> Dict[str, str]:
+    """Fetch relative publish dates (e.g. '5y ago') for YouTube search results."""
+    import json
+    import urllib.parse
+    import urllib.request
+
+    q = (query or "").strip()
+    if not q:
+        return {}
+    url = f"https://www.youtube.com/results?search_query={urllib.parse.quote_plus(q)}"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": (
+                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+                "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+            ),
+            "Accept-Language": "en-US,en;q=0.9",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            html = resp.read().decode("utf-8", errors="replace")
+    except Exception:
+        return {}
+
+    idx = html.find("var ytInitialData =")
+    if idx < 0:
+        idx = html.find('window["ytInitialData"] =')
+    if idx < 0:
+        return {}
+    brace = html.find("{", idx)
+    if brace < 0:
+        return {}
+    try:
+        data, _ = json.JSONDecoder().raw_decode(html, brace)
+    except Exception:
+        return {}
+
+    out: Dict[str, str] = {}
+    stack: List[Any] = [data]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            vid = node.get("videoId")
+            pub_obj = node.get("publishedTimeText")
+            if isinstance(vid, str) and isinstance(pub_obj, dict) and vid not in out:
+                txt = str(pub_obj.get("simpleText") or "")
+                if not txt and isinstance(pub_obj.get("runs"), list):
+                    txt = "".join(
+                        str(r.get("text") or "")
+                        for r in pub_obj["runs"]
+                        if isinstance(r, dict)
+                    )
+                formatted = format_published_date(txt)
+                if formatted:
+                    out[vid] = formatted
+            stack.extend(node.values())
+        elif isinstance(node, list):
+            stack.extend(node)
+    return out
+
+
 def search_videos(query: str, limit: int = 18) -> List[VideoItem]:
-    """Search YouTube quickly using yt-dlp flat extraction."""
+    """Search YouTube quickly using yt-dlp flat extraction + publish timestamps."""
+    from concurrent.futures import ThreadPoolExecutor
     import yt_dlp
 
     q = (query or "").strip()
@@ -149,8 +243,15 @@ def search_videos(query: str, limit: int = 18) -> List[VideoItem]:
         "skip_download": True,
         **_js_runtime_opts(),
     }
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(f"ytsearch{max(1, min(30, limit))}:{q}", download=False)
+    pub_map: Dict[str, str] = {}
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pub_future = pool.submit(_fetch_search_published_map, q, 4.0)
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(f"ytsearch{max(1, min(30, limit))}:{q}", download=False)
+        try:
+            pub_map = pub_future.result(timeout=4.0)
+        except Exception:
+            pub_map = {}
 
     items: List[VideoItem] = []
     for entry in (info or {}).get("entries") or []:
@@ -161,6 +262,7 @@ def search_videos(query: str, limit: int = 18) -> List[VideoItem]:
             continue
         ch_id = str(entry.get("channel_id") or entry.get("uploader_id") or "")
         ch_url = str(entry.get("channel_url") or entry.get("uploader_url") or "")
+        published = format_published_date(str(entry.get("upload_date") or "")) or pub_map.get(vid, "")
         items.append(
             VideoItem(
                 video_id=vid,
@@ -171,7 +273,7 @@ def search_videos(query: str, limit: int = 18) -> List[VideoItem]:
                 duration=int(entry.get("duration") or 0),
                 view_count=int(entry.get("view_count") or 0),
                 thumbnail_url=_pick_thumbnail(entry, vid),
-                published=str(entry.get("upload_date") or ""),
+                published=published,
             )
         )
     return items
@@ -203,16 +305,22 @@ def resolve_stream(
     target = f"https://www.youtube.com/watch?v={vid}" if vid else video_id_or_url
 
     if audio_only:
-        fmt = "bestaudio[ext=m4a]/bestaudio[acodec^=opus]/bestaudio/best"
+        fmt = "bestaudio[ext=webm]/bestaudio[protocol^=m3u8]/bestaudio[ext=m4a]/bestaudio/best"
     elif max_height <= 360:
         fmt = (
+            f"bestvideo[height<={max_height}][vcodec^=avc1][protocol^=m3u8]+bestaudio[ext=webm]/"
+            f"bestvideo[height<={max_height}][ext=webm][vcodec!^=av01]+bestaudio[ext=webm]/"
+            f"best[height<={max_height}][protocol^=m3u8][vcodec!^=av01]/"
             f"best[height<={max_height}][ext=mp4][vcodec!^=av01]/"
-            f"bestvideo[height<={max_height}][vcodec^=avc1]+bestaudio[ext=m4a]/"
+            f"bestvideo[height<={max_height}][vcodec^=avc1]+bestaudio/"
             f"best[height<={max_height}][vcodec!^=av01]/best"
         )
     else:
         fmt = (
-            f"bestvideo[height<={max_height}][vcodec^=avc1]+bestaudio[ext=m4a]/"
+            f"bestvideo[height<={max_height}][vcodec^=avc1][protocol^=m3u8]+bestaudio[ext=webm]/"
+            f"bestvideo[height<={max_height}][ext=webm][vcodec!^=av01]+bestaudio[ext=webm]/"
+            f"best[height<={max_height}][protocol^=m3u8][vcodec!^=av01]/"
+            f"bestvideo[height<={max_height}][vcodec^=avc1]+bestaudio/"
             f"bestvideo[height<={max_height}][vcodec!^=av01]+bestaudio/"
             f"best[height<={max_height}][vcodec!^=av01]/best"
         )
@@ -284,6 +392,7 @@ def resolve_stream(
         resolution_label=res_label,
         codec_label=codec_label,
         is_audio_only=audio_only,
+        published=format_published_date(str(info.get("upload_date") or "")),
     )
 
 

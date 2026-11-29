@@ -138,14 +138,29 @@ html.pinewa-mobile[data-pinewa-view="app"].pinewa-show-chat [data-pinewa="main-c
     flex: 1 1 100% !important;
     width: 100vw !important;
     max-width: 100vw !important;
+    min-width: 0 !important;
     height: 100% !important;
     overflow-x: hidden !important;
 }
 
 html.pinewa-mobile[data-pinewa-view="app"].pinewa-show-chat [data-pinewa="main-col"] #main,
-html.pinewa-mobile[data-pinewa-view="app"].pinewa-show-chat [data-pinewa="main-col"] footer {
+html.pinewa-mobile[data-pinewa-view="app"].pinewa-show-chat #main header,
+html.pinewa-mobile[data-pinewa-view="app"].pinewa-show-chat #main [data-testid="conversation-panel-body"],
+html.pinewa-mobile[data-pinewa-view="app"].pinewa-show-chat #main footer {
     width: 100% !important;
     max-width: 100% !important;
+    min-width: 0 !important;
+    box-sizing: border-box !important;
+}
+
+html.pinewa-mobile[data-pinewa-view="app"].pinewa-show-chat #main [data-testid="msg-container"] {
+    max-width: calc(100vw - 24px) !important;
+    box-sizing: border-box !important;
+}
+
+html.pinewa-mobile[data-pinewa-view="app"] [data-testid="drawer-right"] {
+    max-width: 100vw !important;
+    min-width: 0 !important;
 }
 
 html.pinewa-mobile [role="dialog"] {
@@ -160,6 +175,7 @@ MOBILE_FIT_JS = """
     window.__pinewaInstalled = true;
 
     let hadMain = false;
+    let lastMainEl = null;
 
     const clearTags = (names) => {
         for (const name of names) {
@@ -215,9 +231,12 @@ MOBILE_FIT_JS = """
             const isGrid = cs.display.includes('grid');
             if ((isRowFlex || isGrid) && parent.children.length >= 2) {
                 const siblings = Array.from(parent.children);
-                const hasRightPane = siblings.some(
-                    (c) => c !== cur && (c.querySelector('#main') || c.id === 'main' || c.getBoundingClientRect().width > 120)
-                );
+                const hasRightPane = siblings.some((c) => {
+                    if (c === cur) return false;
+                    if (c.querySelector('#main') || c.id === 'main') return true;
+                    const pcs = getComputedStyle(c);
+                    return pcs.position !== 'absolute' && pcs.position !== 'fixed' && c.getBoundingClientRect().width > 120;
+                });
                 if (hasRightPane) {
                     shell = parent;
                     sideCol = cur;
@@ -241,25 +260,51 @@ MOBILE_FIT_JS = """
 
         const kids = Array.from(shell.children);
         const sideIdx = kids.indexOf(sideCol);
-        for (let i = 0; i < kids.length; i++) {
+        let mainCol = kids.find((c) => c !== sideCol && (c.id === 'main' || !!c.querySelector('#main'))) || null;
+        if (!mainCol) {
+            for (let i = sideIdx + 1; i < kids.length; i++) {
+                const child = kids[i];
+                const pcs = getComputedStyle(child);
+                const testid = child.getAttribute('data-testid') || '';
+                if (
+                    pcs.position !== 'absolute' &&
+                    pcs.position !== 'fixed' &&
+                    child.id !== 'wds-toast-container' &&
+                    !testid.startsWith('drawer-') &&
+                    child.children.length > 0
+                ) {
+                    mainCol = child;
+                    break;
+                }
+            }
+        }
+        if (mainCol) {
+            mainCol.setAttribute('data-pinewa', 'main-col');
+        }
+
+        for (let i = 0; i < sideIdx; i++) {
             const child = kids[i];
-            if (child === sideCol) continue;
-            if (child.querySelector('#main') || child.id === 'main') {
-                child.setAttribute('data-pinewa', 'main-col');
-            } else if (i < sideIdx && (child.tagName === 'HEADER' || child.querySelector('header, [role="navigation"]') || child.getBoundingClientRect().width <= 100)) {
+            const pcs = getComputedStyle(child);
+            if (pcs.position === 'absolute' || pcs.position === 'fixed') continue;
+            if (
+                child.tagName === 'HEADER' ||
+                child.getAttribute('data-testid') === 'chatlist-header' ||
+                child.querySelector('header, [role="navigation"]') ||
+                child.getBoundingClientRect().width <= 100
+            ) {
                 child.setAttribute('data-pinewa', 'rail');
-            } else if (i > sideIdx) {
-                child.setAttribute('data-pinewa', 'main-col');
             }
         }
 
-        const hasMainNow = !!document.getElementById('main');
-        if (!hadMain && hasMainNow) {
+        const mainEl = document.getElementById('main');
+        const hasMainNow = !!mainEl;
+        if ((!hadMain && hasMainNow) || (mainEl && lastMainEl && mainEl !== lastMainEl)) {
             document.documentElement.classList.add('pinewa-show-chat');
         } else if (hadMain && !hasMainNow) {
             document.documentElement.classList.remove('pinewa-show-chat');
         }
         hadMain = hasMainNow;
+        lastMainEl = mainEl;
     };
 
     const relayout = () => {
@@ -270,14 +315,19 @@ MOBILE_FIT_JS = """
             layoutApp(appRoot, sideEl);
         } else {
             hadMain = false;
+            lastMainEl = null;
             layoutLogin(appRoot);
         }
     };
 
-    let rafTimer = null;
+    let rafPending = false;
     const scheduleRelayout = () => {
-        if (rafTimer) clearTimeout(rafTimer);
-        rafTimer = setTimeout(relayout, 80);
+        if (rafPending) return;
+        rafPending = true;
+        requestAnimationFrame(() => {
+            rafPending = false;
+            relayout();
+        });
     };
 
     window.__pinewaRelayout = relayout;
@@ -289,6 +339,7 @@ MOBILE_FIT_JS = """
             scheduleRelayout();
         } else {
             hadMain = false;
+            lastMainEl = null;
             delete document.documentElement.dataset.pinewaView;
             clearTags(['ancestor', 'shell', 'rail', 'side-col', 'main-col', 'login-card', 'login-row']);
         }
@@ -296,30 +347,37 @@ MOBILE_FIT_JS = """
 
     window.__pinewaShowList = () => {
         document.documentElement.classList.remove('pinewa-show-chat');
-        scheduleRelayout();
+        relayout();
     };
 
     window.__pinewaShowChat = () => {
         document.documentElement.classList.add('pinewa-show-chat');
-        scheduleRelayout();
+        relayout();
     };
 
-    document.addEventListener('click', (ev) => {
+    const onChatRowTap = (ev) => {
+        if (!(ev.target instanceof Element)) return;
         const paneSide = document.getElementById('pane-side');
         if (!paneSide || !paneSide.contains(ev.target)) return;
-        const row = ev.target.closest('[role="listitem"], [role="row"], [data-testid="cell-frame-container"]');
+        const row = ev.target.closest('[role="listitem"], [role="row"], [role="gridcell"], [data-testid="cell-frame-container"]');
         if (row) {
-            setTimeout(() => {
+            queueMicrotask(() => {
                 document.documentElement.classList.add('pinewa-show-chat');
-                scheduleRelayout();
-            }, 40);
+                relayout();
+            });
+            requestAnimationFrame(() => {
+                document.documentElement.classList.add('pinewa-show-chat');
+                relayout();
+            });
         }
-    }, true);
+    };
+    document.addEventListener('pointerup', onChatRowTap, true);
+    document.addEventListener('click', onChatRowTap, true);
 
     window.addEventListener('resize', scheduleRelayout);
 
     const startObserver = () => {
-        const target = document.getElementById('app') || document.body;
+        const target = document.body || document.documentElement;
         if (!target) return;
         const obs = new MutationObserver(scheduleRelayout);
         obs.observe(target, { childList: true, subtree: true });

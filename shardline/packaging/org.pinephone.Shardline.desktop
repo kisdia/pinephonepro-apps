@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Shardline
+GenericName=Persistent Galaxy & Creature TCG
+Comment=Serverless persistent-world MMO & creature card battler for PinePhone Pro
+Exec=/home/mobian/.local/bin/shardline
+Icon=org.pinephone.Shardline
+Terminal=false
+Categories=Game;
+Keywords=mmo;tcg;card;galaxy;tycoon;roguelike;pinephone;
+StartupNotify=true
+X-Purism-FormFactor=Workstation;Mobile;

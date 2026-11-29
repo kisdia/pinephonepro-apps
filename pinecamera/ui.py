@@ -23,15 +23,21 @@ gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Gtk
 
 from . import APP_ID, APP_NAME
+from .color_calib import WB_PRESET_CHOICES
 from .gps import GPSFix, LocationProvider
 from .hardware import (
+    FOCUS_MODE_CHOICES,
+    FOCUS_MODE_PRESETS,
+    REAR_SHUTTER_CHOICES,
     CameraInfo,
     FlashController,
     FocusController,
     FrontExposureHelper,
     OrientationMonitor,
+    RearCameraController,
     discover_cameras,
     play_shutter_sound,
+    resolution_label,
 )
 from .pipeline import PICTURES_DIR, VIDEOS_DIR, CameraPipeline
 from .qr import QRScanner, extract_web_url
@@ -272,11 +278,15 @@ class CameraWindow(Adw.ApplicationWindow):
         self._suppress_rot_signal = False
         self._suppress_res_signal = False
         self._suppress_focus_signal = False
+        self._suppress_focus_mode_signal = False
+        self._suppress_wb_signal = False
+        self._suppress_exp_signal = False
         self._suppress_gps_signal = False
         self._paintable_inv_handler_id: Optional[int] = None
         self._active_paintable: Optional[object] = None
 
         self.front_ae = FrontExposureHelper()
+        self.rear_ctrl = RearCameraController()
         self.pipeline = CameraPipeline(
             flash=self.flash,
             focus=self.focus,
@@ -604,15 +614,74 @@ class CameraWindow(Adw.ApplicationWindow):
         rot_row.append(self.rot_dropdown)
         panel.append(rot_row)
 
-        # Brightness / Exposure slider
-        br_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        br_row.append(Gtk.Label(label="Exposure", width_chars=9, xalign=0))
-        self.brightness_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, -0.4, 0.4, 0.05)
-        self.brightness_scale.set_value(0.0)
-        self.brightness_scale.set_hexpand(True)
-        self.brightness_scale.connect("value-changed", self._on_balance_changed)
-        br_row.append(self.brightness_scale)
-        panel.append(br_row)
+        # White Balance preset dropdown
+        wb_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        wb_row.append(Gtk.Label(label="White Bal", xalign=0, hexpand=True))
+        self._wb_choices = [(key, label) for key, label, _g, _h in WB_PRESET_CHOICES]
+        wb_model = Gtk.StringList.new([label for _k, label in self._wb_choices])
+        self.wb_dropdown = Gtk.DropDown(model=wb_model)
+        self.wb_dropdown.set_selected(0)
+        self.wb_dropdown.connect("notify::selected", self._on_wb_changed)
+        wb_row.append(self.wb_dropdown)
+        panel.append(wb_row)
+
+        # Exposure Mode + EV Compensation slider
+        self.exp_mode_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.exp_mode_row.append(Gtk.Label(label="Exp Mode", xalign=0, hexpand=True))
+        self._exp_modes = [("auto", "Auto"), ("manual", "Manual")]
+        exp_model = Gtk.StringList.new([label for _k, label in self._exp_modes])
+        self.exp_mode_dropdown = Gtk.DropDown(model=exp_model)
+        self.exp_mode_dropdown.set_selected(0)
+        self.exp_mode_dropdown.connect("notify::selected", self._on_exp_mode_changed)
+        self.exp_mode_row.append(self.exp_mode_dropdown)
+        panel.append(self.exp_mode_row)
+
+        self.ev_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.ev_row.append(Gtk.Label(label="Exposure", width_chars=9, xalign=0))
+        self.ev_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, -2.0, 2.0, 0.25)
+        self.ev_scale.set_value(0.0)
+        self.ev_scale.set_hexpand(True)
+        self.ev_scale.connect("value-changed", self._on_ev_changed)
+        self.ev_val_label = Gtk.Label(label="0.0 EV", width_chars=7, xalign=1)
+        self.ev_row.append(self.ev_scale)
+        self.ev_row.append(self.ev_val_label)
+        panel.append(self.ev_row)
+
+        # Manual Exposure sub-controls (visible in Manual exposure mode on rear camera)
+        self.manual_exp_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.manual_exp_box.set_visible(False)
+
+        shutter_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        shutter_row.append(Gtk.Label(label="Shutter", xalign=0, hexpand=True))
+        shutter_model = Gtk.StringList.new([label for label, _us in REAR_SHUTTER_CHOICES])
+        self.shutter_dropdown = Gtk.DropDown(model=shutter_model)
+        self.shutter_dropdown.set_selected(4)  # 1/60s default
+        self.shutter_dropdown.connect("notify::selected", self._on_manual_exp_changed)
+        shutter_row.append(self.shutter_dropdown)
+        self.manual_exp_box.append(shutter_row)
+
+        iso_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        iso_row.append(Gtk.Label(label="ISO", width_chars=9, xalign=0))
+        self.iso_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 100, 1600, 100)
+        self.iso_scale.set_value(200)
+        self.iso_scale.set_hexpand(True)
+        self.iso_scale.connect("value-changed", self._on_manual_exp_changed)
+        self.iso_val_label = Gtk.Label(label="200", width_chars=5, xalign=1)
+        iso_row.append(self.iso_scale)
+        iso_row.append(self.iso_val_label)
+        self.manual_exp_box.append(iso_row)
+        panel.append(self.manual_exp_box)
+
+        # Focus Mode selector (Auto / Macro Close-Up / Documents)
+        self.focus_mode_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.focus_mode_row.append(Gtk.Label(label="Close-up", xalign=0, hexpand=True))
+        self._focus_mode_choices = list(FOCUS_MODE_CHOICES)
+        fm_model = Gtk.StringList.new([label for _k, label in self._focus_mode_choices])
+        self.focus_mode_dropdown = Gtk.DropDown(model=fm_model)
+        self.focus_mode_dropdown.set_selected(0)
+        self.focus_mode_dropdown.connect("notify::selected", self._on_focus_mode_changed)
+        self.focus_mode_row.append(self.focus_mode_dropdown)
+        panel.append(self.focus_mode_row)
 
         # Manual Focus slider (for rear dw9714 lens)
         self.focus_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -649,10 +718,14 @@ class CameraWindow(Adw.ApplicationWindow):
         toggles.append(self.gps_check)
         panel.append(toggles)
 
-        qr_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        qr_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         qr_row.set_halign(Gtk.Align.CENTER)
-        self.qr_auto_open_check = Gtk.CheckButton(label="Auto-open QR links", active=True)
+        self.calib_check = Gtk.CheckButton(label="Color Calib", active=True)
+        self.calib_check.set_tooltip_text("Apply ColorChecker IMX258 calibration matrix")
+        self.calib_check.connect("toggled", self._on_calib_toggled)
+        self.qr_auto_open_check = Gtk.CheckButton(label="Auto-open QR", active=True)
         self.qr_auto_open_check.connect("toggled", lambda w: setattr(self, "qr_auto_open", w.get_active()))
+        qr_row.append(self.calib_check)
         qr_row.append(self.qr_auto_open_check)
         panel.append(qr_row)
 
@@ -798,7 +871,13 @@ class CameraWindow(Adw.ApplicationWindow):
             self._update_flash_button()
 
         self.flash_btn.set_sensitive(cam.has_flash)
+        self.focus_mode_row.set_visible(cam.has_focus and self.focus.available)
         self.focus_row.set_visible(cam.has_focus and self.focus.available)
+        self.exp_mode_row.set_visible(cam.facing == "rear")
+        is_manual_rear = cam.facing == "rear" and self.rear_ctrl.exposure_mode == "manual"
+        self.manual_exp_box.set_visible(is_manual_rear)
+        self.ev_row.set_visible(not is_manual_rear)
+        self.calib_check.set_sensitive(cam.facing == "rear")
         self.switch_btn.set_sensitive(len(self.cameras) > 1)
 
         self._suppress_res_signal = True
@@ -806,7 +885,7 @@ class CameraWindow(Adw.ApplicationWindow):
             self.res_model.remove(0)
         selected_idx = 0
         for i, r in enumerate(cam.supported_resolutions):
-            self.res_model.append(r)
+            self.res_model.append(resolution_label(r))
             if r == cam.default_resolution:
                 selected_idx = i
         self.res_dropdown.set_selected(selected_idx)
@@ -834,11 +913,15 @@ class CameraWindow(Adw.ApplicationWindow):
         )
 
     def _on_pipeline_stream_active(self, cam: CameraInfo) -> None:
-        if cam.facing != "front" or self._cleaned_up:
+        if self._cleaned_up:
             return
         time.sleep(0.30)
-        if not self._cleaned_up and self.pipeline.camera and self.pipeline.camera.facing == "front":
+        if self._cleaned_up or not self.pipeline.camera:
+            return
+        if cam.facing == "front" and self.pipeline.camera.facing == "front":
             self.front_ae.apply(cam)
+        elif cam.facing == "rear" and self.pipeline.camera.facing == "rear":
+            self.rear_ctrl.apply(cam)
 
     def _poll_front_ae(self) -> bool:
         if (
@@ -859,9 +942,10 @@ class CameraWindow(Adw.ApplicationWindow):
         if not rgb_bytes:
             return True
         mean_luma = float(np.frombuffer(rgb_bytes, dtype=np.uint8)[::64].mean())
+        ev_bias = self.pipeline.exposure_ev
 
         def _adjust() -> None:
-            self.front_ae.step_from_luma(cam, mean_luma)
+            self.front_ae.step_from_luma(cam, mean_luma, ev_bias=ev_bias)
 
         threading.Thread(target=_adjust, daemon=True).start()
         return True
@@ -937,7 +1021,7 @@ class CameraWindow(Adw.ApplicationWindow):
                 if err:
                     GLib.idle_add(self._show_toast, f"Resolution failed: {err}")
                 else:
-                    GLib.idle_add(self._show_toast, f"Still resolution: {res}")
+                    GLib.idle_add(self._show_toast, f"Still resolution: {resolution_label(res)}")
 
             self.pipeline.set_still_resolution_async(cam, res, on_done=_done)
 
@@ -979,8 +1063,81 @@ class CameraWindow(Adw.ApplicationWindow):
         cur = self.rot_dropdown.get_selected()
         self._set_orientation_choice((cur + 1) % len(self._rotation_choices), show_toast=True)
 
-    def _on_balance_changed(self, scale: Gtk.Scale) -> None:
-        self.pipeline.set_image_adjustments(brightness=scale.get_value())
+    def _push_rear_controls_async(self) -> None:
+        if not self.cameras:
+            return
+        cam = self.cameras[self.camera_index]
+        if cam.facing != "rear":
+            return
+        threading.Thread(target=self.rear_ctrl.apply, args=(cam,), daemon=True).start()
+
+    def _on_wb_changed(self, dropdown: Gtk.DropDown, _pspec) -> None:
+        if self._suppress_wb_signal:
+            return
+        idx = dropdown.get_selected()
+        if 0 <= idx < len(self._wb_choices):
+            key, label = self._wb_choices[idx]
+            self.pipeline.set_white_balance(key)
+            self.rear_ctrl.set_white_balance(key)
+            self._push_rear_controls_async()
+            self._show_toast(f"White Balance: {label}")
+
+    def _on_exp_mode_changed(self, dropdown: Gtk.DropDown, _pspec) -> None:
+        if self._suppress_exp_signal or not self.cameras:
+            return
+        idx = dropdown.get_selected()
+        if 0 <= idx < len(self._exp_modes):
+            mode_key, _label = self._exp_modes[idx]
+            cam = self.cameras[self.camera_index]
+            is_manual = mode_key == "manual" and cam.facing == "rear"
+            self.manual_exp_box.set_visible(is_manual)
+            self.ev_row.set_visible(not is_manual)
+            if is_manual:
+                self.pipeline.set_exposure_ev(0.0)
+                sh_idx = self.shutter_dropdown.get_selected()
+                exp_us = REAR_SHUTTER_CHOICES[sh_idx][1] if 0 <= sh_idx < len(REAR_SHUTTER_CHOICES) else 16667
+                gain = max(1.0, float(self.iso_scale.get_value()) / 100.0)
+                self.rear_ctrl.set_exposure(mode="manual", exposure_us=exp_us, gain=gain)
+                self._show_toast("Exposure: Manual")
+            else:
+                self.pipeline.set_exposure_ev(self.ev_scale.get_value())
+                self.rear_ctrl.set_exposure(mode="auto")
+                self._show_toast("Exposure: Auto")
+            self._push_rear_controls_async()
+
+    def _on_ev_changed(self, scale: Gtk.Scale) -> None:
+        ev = float(scale.get_value())
+        self.ev_val_label.set_text(f"{ev:+.1f} EV" if abs(ev) > 1e-2 else "0.0 EV")
+        self.pipeline.set_exposure_ev(ev)
+
+    def _on_manual_exp_changed(self, *_args) -> None:
+        if self._suppress_exp_signal or self.rear_ctrl.exposure_mode != "manual":
+            return
+        sh_idx = self.shutter_dropdown.get_selected()
+        exp_us = REAR_SHUTTER_CHOICES[sh_idx][1] if 0 <= sh_idx < len(REAR_SHUTTER_CHOICES) else 16667
+        iso_val = int(round(self.iso_scale.get_value()))
+        self.iso_val_label.set_text(str(iso_val))
+        self.rear_ctrl.set_exposure(mode="manual", exposure_us=exp_us, gain=iso_val / 100.0)
+        self._push_rear_controls_async()
+
+    def _on_focus_mode_changed(self, dropdown: Gtk.DropDown, _pspec) -> None:
+        if self._suppress_focus_mode_signal or not self.cameras:
+            return
+        idx = dropdown.get_selected()
+        if 0 <= idx < len(self._focus_mode_choices):
+            key, label = self._focus_mode_choices[idx]
+            self.pipeline.set_focus_mode(key)
+            preset = FOCUS_MODE_PRESETS.get(key, FOCUS_MODE_PRESETS["auto"])
+            init_pos = int(preset["init_pos"])
+            self._suppress_focus_signal = True
+            self.focus_scale.set_value(init_pos)
+            self._suppress_focus_signal = False
+            threading.Thread(target=self.focus.set_focus, args=(init_pos,), daemon=True).start()
+            self._show_toast(f"Focus: {label}")
+            self._trigger_autofocus((0.5, 0.5))
+
+    def _on_calib_toggled(self, check: Gtk.CheckButton) -> None:
+        self.pipeline.set_color_calibration(check.get_active())
 
     def _on_focus_slider_changed(self, scale: Gtk.Scale) -> None:
         if self._suppress_focus_signal:
@@ -1219,25 +1376,29 @@ class CameraWindow(Adw.ApplicationWindow):
         cam = self.cameras[self.camera_index] if self.cameras else None
         if not cam or not cam.has_focus or not self.focus.available:
             return
-        self._focus_reticle = (roi_norm[0], roi_norm[1], time.monotonic() + 1.5, "yellow")
+        mode = self.pipeline.focus_mode
+        self._focus_reticle = (roi_norm[0], roi_norm[1], time.monotonic() + 2.5, "yellow")
         self.grid_area.queue_draw()
-        GLib.timeout_add(1600, lambda: self.grid_area.queue_draw() or False)
+        GLib.timeout_add(2600, lambda: self.grid_area.queue_draw() or False)
 
         def _run_af() -> None:
-            res = self.pipeline.autofocus_sweep(roi_norm)
+            res = self.pipeline.autofocus_sweep(roi_norm, mode=mode)
             if res is not None:
                 best_pos, _score = res
-                GLib.idle_add(self._on_af_done, roi_norm, best_pos)
+                GLib.idle_add(self._on_af_done, roi_norm, best_pos, mode)
 
         threading.Thread(target=_run_af, daemon=True).start()
 
-    def _on_af_done(self, roi_norm: tuple[float, float], best_pos: int) -> None:
+    def _on_af_done(self, roi_norm: tuple[float, float], best_pos: int, mode: str = "auto") -> None:
         self._suppress_focus_signal = True
         self.focus_scale.set_value(best_pos)
         self._suppress_focus_signal = False
         self._focus_reticle = (roi_norm[0], roi_norm[1], time.monotonic() + 0.9, "green")
         self.grid_area.queue_draw()
         GLib.timeout_add(1000, lambda: self.grid_area.queue_draw() or False)
+        label = str(FOCUS_MODE_PRESETS.get(mode, FOCUS_MODE_PRESETS["auto"])["label"]).split(" ")[0]
+        if mode != "auto":
+            self._show_toast(f"{label} Focused ({best_pos})")
 
     def _draw_overlay(self, _area: Gtk.DrawingArea, cr: cairo.Context, width: int, height: int) -> None:
         if self.grid_mode == "thirds":
@@ -1390,6 +1551,8 @@ class CameraWindow(Adw.ApplicationWindow):
 
         self.shutter_flash_box.set_visible(True)
         GLib.timeout_add(130, lambda: self.shutter_flash_box.set_visible(False) or False)
+        if self.pipeline.resolution == "4208x3120":
+            self._show_toast("Capturing 4208×3120 (13MP)…")
 
         flash_mode = self.flash_mode
         mirror_saved = self.mirror_saved_front
@@ -1411,7 +1574,8 @@ class CameraWindow(Adw.ApplicationWindow):
     def _on_photo_saved(self, path: str) -> None:
         self._capture_busy = False
         self.refresh_thumbnail()
-        self._show_toast(f"Saved {os.path.basename(path)}")
+        note = f" · {self.pipeline.last_capture_note}" if self.pipeline.last_capture_note else ""
+        self._show_toast(f"Saved {os.path.basename(path)}{note}")
 
     def _on_photo_error(self, err: str) -> None:
         self._capture_busy = False

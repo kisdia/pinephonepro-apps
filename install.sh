@@ -130,7 +130,30 @@ if command -v gsettings >/dev/null 2>&1; then
   gsettings set org.gnome.desktop.background picture-options "zoom" || true
   gsettings set org.gnome.desktop.screensaver picture-uri "file://$WALLPAPER_DIR/pinephone-cyber-night.jpg" || true
   gsettings set org.gnome.desktop.screensaver picture-options "zoom" || true
-  gsettings set sm.puri.phosh.plugins quick-settings "['wifi-hotspot-quick-setting', 'mobile-data-quick-setting']" || true
+  gsettings set sm.puri.phosh.plugins quick-settings "['wifi-hotspot-quick-setting', 'mobile-data-quick-setting', 'screenshot-quick-setting']" || true
+fi
+
+# 4. Optional: build userspace Phosh Screenshot Quick Setting plugin & configure systemd user drop-in
+if command -v gcc >/dev/null 2>&1 && [ -d "$REPO_DIR/phosh-screenshot-qs" ]; then
+  if make -C "$REPO_DIR/phosh-screenshot-qs"; then
+    SYSTEMD_DROPIN_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/mobi.phosh.Shell.service.d"
+    mkdir -p "$SYSTEMD_DROPIN_DIR"
+    cat > "$SYSTEMD_DROPIN_DIR/user-plugins.conf" << EOF
+[Service]
+Environment=GIO_EXTRA_MODULES=$HOME/.local/lib/phosh/plugins
+EOF
+    systemctl --user daemon-reload 2>/dev/null || true
+  fi
+fi
+
+# 5. Optional: install SHARDLINE desktop entry and release binary (if Rust cargo is available)
+if [ -d "$REPO_DIR/shardline" ]; then
+  install -m 0644 "$REPO_DIR/shardline/packaging/org.pinephone.Shardline.desktop" "$APP_DIR/"
+  install -m 0644 "$REPO_DIR/shardline/packaging/org.pinephone.Shardline.svg" "$ICON_DIR/"
+  if command -v cargo >/dev/null 2>&1; then
+    mkdir -p "$HOME/.local/bin"
+    (cd "$REPO_DIR/shardline" && cargo build --release && cp target/release/shardline "$HOME/.local/bin/shardline") || true
+  fi
 fi
 
 update-desktop-database "$APP_DIR" 2>/dev/null || true

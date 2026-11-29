@@ -30,10 +30,76 @@ Gst.init(None)
 FLASH_BRIGHTNESS_PATH = "/sys/class/leds/white:flash/brightness"
 SHUTTER_SOUND_PATH = "/usr/share/sounds/freedesktop/stereo/camera-shutter.oga"
 
-REAR_RESOLUTIONS = ["1280x720", "1600x1200", "1920x1080", "2048x1536"]
+REAR_RESOLUTIONS = ["1280x720", "1600x1200", "1920x1080", "2048x1536", "2104x1560", "4208x3120"]
 FRONT_RESOLUTIONS = ["1280x720", "1600x1200", "1920x1080", "2048x1536"]
 
+
+def resolution_label(res: str) -> str:
+    """Human-readable label for a capture resolution string."""
+    if res == "4208x3120":
+        return "4208×3120 (13MP Full)"
+    if res == "2104x1560":
+        return "2104×1560 (Native)"
+    return res.replace("x", "×")
+
 VALID_ORIENTATIONS = {"normal", "left-up", "right-up", "bottom-up"}
+
+# Autofocus sweep presets for rear dw9714 VCM lens (0=infinity resting, 1023=closest macro)
+FOCUS_MODE_CHOICES: list[tuple[str, str]] = [
+    ("auto", "Auto"),
+    ("macro", "Macro (Close-Up)"),
+    ("documents", "Documents"),
+]
+
+FOCUS_MODE_PRESETS: dict[str, dict[str, float | int | str]] = {
+    "auto": {
+        "label": "Auto",
+        "init_pos": 160,
+        "min_pos": 0,
+        "max_pos": 896,
+        "coarse_step": 128,
+        "fine_half": 96,
+        "fine_step": 32,
+        "micro_half": 24,
+        "micro_step": 12,
+        "roi_frac": 0.25,
+    },
+    "macro": {
+        "label": "Macro (Close-Up)",
+        "init_pos": 780,
+        "min_pos": 540,
+        "max_pos": 1020,
+        "coarse_step": 80,
+        "fine_half": 64,
+        "fine_step": 24,
+        "micro_half": 18,
+        "micro_step": 9,
+        "roi_frac": 0.20,
+    },
+    "documents": {
+        "label": "Documents",
+        "init_pos": 520,
+        "min_pos": 300,
+        "max_pos": 780,
+        "coarse_step": 80,
+        "fine_half": 64,
+        "fine_step": 24,
+        "micro_half": 18,
+        "micro_step": 9,
+        "roi_frac": 0.45,
+    },
+}
+
+REAR_SHUTTER_CHOICES: list[tuple[str, int]] = [
+    ("1/1000s", 1000),
+    ("1/500s", 2000),
+    ("1/250s", 4000),
+    ("1/125s", 8000),
+    ("1/60s", 16667),
+    ("1/30s", 33333),
+    ("1/15s", 66667),
+    ("1/8s", 125000),
+]
 RAW_FLIP_METHODS = {
     "none",
     "clockwise",
@@ -82,7 +148,7 @@ class CameraInfo:
         eff = orient_map.get(rotation_override, "normal")
         mirrored = (self.facing == "front") and mirror_front
 
-        # PinePhone Pro sensors (imx258 rear, ov8858 front) are mounted at sensor_rotation=90
+        # PinePhone Pro front sensor (ov8858) is mounted at sensor_rotation=90
         if self.sensor_rotation == 90:
             if eff == "normal":
                 return "vertical-flip" if mirrored else "rotate-180"
@@ -93,7 +159,18 @@ class CameraInfo:
             if eff == "bottom-up":
                 return "horizontal-flip" if mirrored else "none"
 
-        # Generic fallback for non-90 sensors
+        # Rear sensor (imx258) reports sensor_rotation=270 on PinePhone Pro
+        if self.sensor_rotation == 270:
+            if eff == "normal":
+                return "horizontal-flip" if mirrored else "none"
+            if eff == "left-up":
+                return "upper-right-diagonal" if mirrored else "clockwise"
+            if eff == "right-up":
+                return "upper-left-diagonal" if mirrored else "counterclockwise"
+            if eff == "bottom-up":
+                return "vertical-flip" if mirrored else "rotate-180"
+
+        # Generic fallback for other sensors
         if eff == "left-up":
             return "horizontal-flip" if mirrored else "none"
         if eff == "right-up":
@@ -269,6 +346,34 @@ def discover_cameras() -> list[CameraInfo]:
     return cameras
 
 
+def _resolve_camera_node_id(cam: CameraInfo) -> Optional[int]:
+    """Resolve current PipeWire numeric node ID for a discovered camera."""
+    if cam.node_id is not None:
+        return cam.node_id
+    for discovered in _discover_via_pw_dump():
+        if discovered.node_name == cam.node_name and discovered.node_id is not None:
+            cam.node_id = discovered.node_id
+            return cam.node_id
+    return None
+
+
+def _set_pipewire_props(node_id: int, param_body: str) -> bool:
+    """Invoke pw-cli set-param Props on a PipeWire video source node safely."""
+    if not shutil.which("pw-cli"):
+        return False
+    try:
+        res = subprocess.run(
+            ["pw-cli", "set-param", str(node_id), "Props", param_body],
+            capture_output=True,
+            text=True,
+            timeout=1.5,
+            check=False,
+        )
+        return res.returncode == 0
+    except Exception:
+        return False
+
+
 class FrontExposureHelper:
     """PipeWire manual-exposure + software AE loop for ov8858 whose IPA defaults to min exposure."""
 
@@ -280,6 +385,7 @@ class FrontExposureHelper:
         self._lock = threading.Lock()
         self.exposure_us: int = self.DEFAULT_EXPOSURE_US
         self.gain: float = self.DEFAULT_GAIN
+        self.ev_bias: float = 0.0
         self._node_id: Optional[int] = None
         self._node_name: str = ""
         self._ae_prop_id: int = self.AE_ENABLE_PROP_ID
@@ -288,16 +394,11 @@ class FrontExposureHelper:
     def _resolve_node_id(self, cam: CameraInfo) -> Optional[int]:
         if cam.node_id is not None and self._node_name == cam.node_name:
             return cam.node_id
-        for discovered in _discover_via_pw_dump():
-            if discovered.node_name == cam.node_name and discovered.node_id is not None:
-                cam.node_id = discovered.node_id
-                self._node_name = cam.node_name
-                self._node_id = discovered.node_id
-                return self._node_id
-        if cam.node_id is not None:
+        nid = _resolve_camera_node_id(cam)
+        if nid is not None:
             self._node_name = cam.node_name
-            self._node_id = cam.node_id
-            return self._node_id
+            self._node_id = nid
+            return nid
         return None
 
     def reset(self) -> None:
@@ -319,36 +420,31 @@ class FrontExposureHelper:
                 f"exposure: {int(self.exposure_us)}, "
                 f"gain: {self.gain:.2f} }}"
             )
-            try:
-                res = subprocess.run(
-                    ["pw-cli", "set-param", str(nid), "Props", param],
-                    capture_output=True,
-                    text=True,
-                    timeout=1.5,
-                    check=False,
-                )
-                if res.returncode == 0:
-                    self._last_applied_t = time.monotonic()
-                    return True
-            except Exception:
-                pass
+            if _set_pipewire_props(nid, param):
+                self._last_applied_t = time.monotonic()
+                return True
             return False
 
-    def step_from_luma(self, cam: CameraInfo, mean_luma: float) -> bool:
-        """Adjust ov8858 exposure/gain smoothly toward ~95 mean luma (0..255)."""
+    def step_from_luma(self, cam: CameraInfo, mean_luma: float, ev_bias: Optional[float] = None) -> bool:
+        """Adjust ov8858 exposure/gain smoothly toward EV-adjusted target luma (0..255)."""
         if cam.facing != "front":
             return False
         with self._lock:
+            if ev_bias is not None:
+                self.ev_bias = max(-2.0, min(2.0, float(ev_bias)))
+            target = max(45.0, min(170.0, 95.0 * (2.0 ** (self.ev_bias * 0.45))))
+            low_thresh = target * 0.74
+            high_thresh = target * 1.37
             old_exp = self.exposure_us
             old_gain = self.gain
-            if mean_luma < 70.0:
-                ratio = min(2.2, 95.0 / max(mean_luma, 4.0))
+            if mean_luma < low_thresh:
+                ratio = min(2.2, target / max(mean_luma, 4.0))
                 if self.exposure_us < 33000:
                     self.exposure_us = min(33000, int(round(self.exposure_us * ratio)))
                 else:
                     self.gain = min(15.5, round(self.gain * (1.0 + 0.55 * (ratio - 1.0)), 2))
-            elif mean_luma > 130.0:
-                ratio = max(0.45, 95.0 / max(mean_luma, 1.0))
+            elif mean_luma > high_thresh:
+                ratio = max(0.45, target / max(mean_luma, 1.0))
                 if self.gain > 1.2:
                     self.gain = max(1.0, round(self.gain * ratio, 2))
                 else:
@@ -358,6 +454,68 @@ class FrontExposureHelper:
         if changed or stale:
             return self.apply(cam)
         return False
+
+
+class RearCameraController:
+    """PipeWire hardware exposure and white balance control for rear imx258 camera."""
+
+    AE_ENABLE_PROP_ID = 16777217
+    AWB_ENABLE_PROP_ID = 16777231
+    COLOUR_GAINS_PROP_ID = 16777234
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.exposure_mode: str = "auto"  # "auto" | "manual"
+        self.exposure_us: int = 16667
+        self.gain: float = 2.0
+        self.wb_mode: str = "auto"
+
+    def set_exposure(
+        self,
+        *,
+        mode: Optional[str] = None,
+        exposure_us: Optional[int] = None,
+        gain: Optional[float] = None,
+    ) -> None:
+        """Update cached exposure settings to push onto the rear PipeWire node."""
+        with self._lock:
+            if mode in ("auto", "manual"):
+                self.exposure_mode = mode
+            if exposure_us is not None:
+                self.exposure_us = max(100, min(680000, int(exposure_us)))
+            if gain is not None:
+                self.gain = max(1.0, min(16.0, float(gain)))
+
+    def set_white_balance(self, wb_mode: str) -> None:
+        """Update cached white balance mode."""
+        with self._lock:
+            self.wb_mode = wb_mode or "auto"
+
+    def apply(self, cam: CameraInfo) -> bool:
+        """Push current exposure and white balance Props onto the active rear camera node."""
+        if cam.facing != "rear" or not shutil.which("pw-cli"):
+            return False
+        nid = _resolve_camera_node_id(cam)
+        if nid is None:
+            return False
+
+        with self._lock:
+            exp_mode = self.exposure_mode
+            exp_us = self.exposure_us
+            gain = self.gain
+            wb_mode = self.wb_mode
+
+        if exp_mode == "manual":
+            exp_param = f"{{ {self.AE_ENABLE_PROP_ID}: false, exposure: {int(exp_us)}, gain: {gain:.2f} }}"
+        else:
+            exp_param = f"{{ {self.AE_ENABLE_PROP_ID}: true }}"
+
+        ok_exp = _set_pipewire_props(nid, exp_param)
+
+        # Keep RKISP1 AWB enabled so manual presets don't lose neutral base gains (applied in software WB + CCM).
+        _set_pipewire_props(nid, f"{{ {self.AWB_ENABLE_PROP_ID}: true }}")
+
+        return ok_exp
 
 
 class FlashController:

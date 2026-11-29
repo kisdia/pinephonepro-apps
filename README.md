@@ -6,13 +6,12 @@ Native, mobile-first GTK4 + Libadwaita applications tailored for the **PinePhone
 
 ### 1. PineCamera (`org.pinephone.PineCamera`)
 Fast, zero-freeze camera application built around PipeWire + `libcamera` + `gtk4paintablesink`:
-- Dual sensor support: rear (`imx258`) and front (`ov8858`) cameras with seamless switching
-- On-demand full-resolution still capture (up to `3200x2400` / `2048x1536`) without freezing the live viewfinder
-- Hardware LED flash (`off` / `on` / `torch`) and `dw9714` V4L2 tap-to-focus sweep + manual focus slider
-- Video recording with optional microphone audio (`MP4`/`mkv`)
-- Live QR/barcode scanner (`libzbar`), rule-of-thirds / crosshair grid, self-timer, zoom, and brightness control
-- Automatic GeoClue2 / ModemManager GPS EXIF geo-tagging (`GPSLatitude`, `GPSLongitude`, altitude, timestamp)
-- Responsive portrait (`360x720`) and landscape (`720x360`) layouts
+- Dual sensor support: rear (`imx258`, `sensor_rotation=270`) and front (`ov8858`, `sensor_rotation=90`) cameras with seamless switching
+- On-demand full-resolution Sony IMX258 capture up to **`4208×3120` (13MP)** (probing native `libcamerasrc` with multi-frame super-resolution `2104×1560` burst fallback) and **`2104×1560` native** alongside fast `pipewiresrc` stills with 10-frame AWB/AGC warmup
+- Hardware LED flash (`off` / `on` / `torch`) and latency-aware 3-stage Tenengrad+Laplacian `dw9714` autofocus with **Close-Up presets** (`Auto`, `Macro`, `Documents`) + manual focus slider
+- **Pro Controls**: White Balance presets (`Auto`, `Daylight`, `Cloudy`, `Shade`, `Tungsten`, `Fluorescent`), Exposure (`Auto` `-2.0..+2.0 EV` + soft-knee highlight roll-off; `Manual` rear Shutter & ISO), and toggleable **ColorChecker-calibrated IMX258 3×3 CCM** (`color_calib.py`)
+- Video recording with optional microphone audio (`MP4`), live QR/barcode scanner (`libzbar`), rule-of-thirds / crosshair grid, self-timer, zoom, and automatic GeoClue2 / ModemManager GPS EXIF geo-tagging
+- Responsive portrait (`360x720`) and landscape (`720x360`) layouts with proper rear/front orientation handling
 
 ### 2. PineNav (`org.pinephone.PineNav`)
 OpenStreetMap GPS navigation app with downloadable offline maps (`Libshumate` + SQLite tile store):
@@ -72,8 +71,20 @@ Fast, lightweight GTK4 + Libadwaita + WebKitGTK 6.0 mobile browser built as the 
 - **Hard 5-Tab Cap (`MAX_TABS = 5`)**: enforces at most 5 simultaneous WebViews (`1/5`–`5/5` tab drawer) with conservative `DOCUMENT_VIEWER` cache model and `MemoryPressureSettings` (384 MB ceiling)
 - Built-in WebKit `UserContentFilterStore` ad/tracker blocker (`doubleclick.net`, `googlesyndication.com`, analytics, telemetry), Mobile UA default (with Desktop toggle), Find in Page, Bookmarks, and click-to-play media (`media-playback-requires-user-gesture=True`)
 
-## Documentation & Kernel Patches
+### 11. SHARDLINE (`org.pinephone.Shardline`)
+Serverless persistent-world MMO & creature card battler written in Rust (`eframe`/`egui`) for PinePhone Pro:
+- Customizable spaceship base-building (hulls, accommodation units, hardpoints) and inventory (equipment, resources, creatures / automata)
+- Upgraded procedural visuals, menu animations, and procedurally synthesized sound effects & music (`src/audio.rs`)
+- Sized cleanly for PinePhone Pro Wayland HiDPI (`360×680`) single-screen portrait play
 
+### 12. Phosh Screenshot Quick Setting (`phosh-screenshot-qs`)
+Userspace Phosh swipe-down menu tile adding one-tap full-screen screenshots (`libphosh-plugin-screenshot-quick-setting.so`):
+- Folds the quick-settings drawer before capturing via `org.gnome.Shell.Screenshot` to `~/Pictures/Screenshots/` with desktop notifications (see [`phosh-screenshot-qs/README.md`](phosh-screenshot-qs/README.md))
+
+## Documentation, Proposals & Kernel Patches
+
+- **Changelog**: [`CHANGELOG.md`](CHANGELOG.md) — detailed log of recent app, game, UI, and shell additions.
+- **Game Concept Proposal — Dennou Grid**: [`docs/DENNOU_GRID_PROPOSAL.md`](docs/DENNOU_GRID_PROPOSAL.md) — full design & architecture proposal for a privacy-first semantic-vision cyberspace exploration game inspired by *Pokémon GO* and *Ingress*.
 - **New Phone Deployment Guide**: [`DEPLOYMENT.md`](DEPLOYMENT.md) — complete step-by-step setup instructions for flashing/provisioning a fresh Mobian Trixie PinePhone Pro from scratch.
 - **Full Replication & System Tuning Guide**: [`SETUP_AND_TUNING.md`](SETUP_AND_TUNING.md) — covers package cleanup, `schedutil`, ZRAM, EarlyOOM, journald limits, GeoClue2/Polkit rules, Docker-compatible hotspot NAT forwarding, Phosh quick settings, and wallpapers.
 - **Battery & Suspend Kernel Patches**: [`patches/README.md`](patches/README.md) — archives `dwc3_core.patch` and `rk818_battery.patch` alongside a hardware telemetry assessment and recommended kernel improvements.

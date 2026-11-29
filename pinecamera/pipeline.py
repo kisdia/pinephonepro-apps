@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import gc
+import json
 import os
 import shutil
 import subprocess
+import sys
+import tempfile
 import threading
 import time
 from datetime import datetime
@@ -21,8 +24,9 @@ gi.require_version("Gst", "1.0")
 gi.require_version("GstVideo", "1.0")
 from gi.repository import GLib, Gst, GstVideo
 
+from .color_calib import apply_color_pipeline, get_wb_label, get_wb_preview_hue
 from .gps import GPSFix
-from .hardware import CameraInfo, FlashController, FocusController
+from .hardware import FOCUS_MODE_PRESETS, CameraInfo, FlashController, FocusController
 
 Gst.init(None)
 
@@ -67,13 +71,21 @@ class CameraPipeline:
         self.camera: Optional[CameraInfo] = None
         self.resolution: str = "1280x720"         # Selected still capture resolution
         self.preview_resolution: str = "1280x720" # Smooth live viewfinder resolution
+        self.last_capture_note: str = ""
+        self._native_4208_blocked: bool = False
         self.rotation_override: str = "auto"
         self.device_orientation: str = "normal"
         self.mirror_preview: bool = True
         self.zoom: float = 1.0
-        self.brightness: float = 0.0  # -0.4 to +0.4
+        self.brightness: float = 0.0  # -0.4 to +0.4 (maps exposure_ev for preview videobalance)
         self.contrast: float = 1.0    # 0.5 to 1.5
         self.saturation: float = 1.0  # 0.0 to 2.0
+        self.hue: float = 0.0         # subtle preview hue tint matching WB preset
+
+        self.wb_mode: str = "auto"
+        self.exposure_ev: float = 0.0
+        self.color_calibration: bool = True
+        self.focus_mode: str = "auto"
 
         self.is_recording: bool = False
         self.recording_path: Optional[str] = None
@@ -161,7 +173,7 @@ class CameraPipeline:
                 f'pipewiresrc target-object="{camera.node_name}" do-timestamp=true name=src ! '
                 f'video/x-raw,width={w},height={h} ! '
                 f'videoconvert ! '
-                f'videobalance name=bal brightness={self.brightness:.3f} contrast={self.contrast:.3f} saturation={self.saturation:.3f} ! '
+                f'videobalance name=bal brightness={self.brightness:.3f} contrast={self.contrast:.3f} saturation={self.saturation:.3f} hue={self.hue:.3f} ! '
                 f'videoflip name=flip method={flip_method} ! '
                 f'videocrop name=crop top={top} bottom={bottom} left={left} right={right} ! '
                 f'videoconvert ! '
@@ -407,18 +419,45 @@ class CameraPipeline:
         brightness: Optional[float] = None,
         contrast: Optional[float] = None,
         saturation: Optional[float] = None,
+        hue: Optional[float] = None,
     ) -> None:
-        """Update live brightness/contrast/saturation via videobalance."""
+        """Update live brightness/contrast/saturation/hue via videobalance."""
         if brightness is not None:
             self.brightness = max(-0.5, min(0.5, float(brightness)))
         if contrast is not None:
             self.contrast = max(0.3, min(2.0, float(contrast)))
         if saturation is not None:
             self.saturation = max(0.0, min(2.0, float(saturation)))
+        if hue is not None:
+            self.hue = max(-1.0, min(1.0, float(hue)))
         if self._bal_elem:
             self._bal_elem.set_property("brightness", self.brightness)
             self._bal_elem.set_property("contrast", self.contrast)
             self._bal_elem.set_property("saturation", self.saturation)
+            self._bal_elem.set_property("hue", self.hue)
+
+    def set_exposure_ev(self, ev: float) -> float:
+        """Set exposure compensation EV [-2.0, +2.0] and update live preview brightness."""
+        self.exposure_ev = max(-2.0, min(2.0, float(ev)))
+        preview_br = max(-0.35, min(0.35, self.exposure_ev * 0.14))
+        self.set_image_adjustments(brightness=preview_br)
+        return self.exposure_ev
+
+    def set_white_balance(self, wb_mode: str) -> str:
+        """Set white balance preset key and update subtle preview tint."""
+        self.wb_mode = wb_mode or "auto"
+        self.set_image_adjustments(hue=get_wb_preview_hue(self.wb_mode))
+        return self.wb_mode
+
+    def set_color_calibration(self, enabled: bool) -> bool:
+        """Enable or disable ColorChecker-derived IMX258 CCM calibration on captures."""
+        self.color_calibration = bool(enabled)
+        return self.color_calibration
+
+    def set_focus_mode(self, mode: str) -> str:
+        """Set active focus sweep preset mode ('auto', 'macro', 'documents')."""
+        self.focus_mode = mode if mode in FOCUS_MODE_PRESETS else "auto"
+        return self.focus_mode
 
     def get_latest_frame_now(self) -> Optional[tuple[bytes, int, int, float]]:
         """Non-blocking snapshot of the sink's current last-sample as RGB."""
@@ -515,6 +554,240 @@ class CameraPipeline:
             if self._closing.is_set():
                 return
 
+    @staticmethod
+    def _apply_flip_crop_balance(
+        rgb: np.ndarray,
+        flip_method: str,
+        zoom: float,
+        brightness: float,
+        contrast: float,
+        saturation: float,
+    ) -> np.ndarray:
+        """Apply videoflip, digital zoom crop, and brightness/contrast/saturation to an RGB array."""
+        if flip_method == "rotate-180":
+            out = np.rot90(rgb, k=2)
+        elif flip_method == "clockwise":
+            out = np.rot90(rgb, k=3)
+        elif flip_method == "counterclockwise":
+            out = np.rot90(rgb, k=1)
+        elif flip_method == "horizontal-flip":
+            out = np.fliplr(rgb)
+        elif flip_method == "vertical-flip":
+            out = np.flipud(rgb)
+        elif flip_method == "upper-left-diagonal":
+            out = np.transpose(rgb, (1, 0, 2))
+        elif flip_method == "upper-right-diagonal":
+            out = np.rot90(np.fliplr(rgb), k=3)
+        else:
+            out = rgb
+
+        z = max(1.0, min(4.0, float(zoom)))
+        if z > 1.02:
+            h, w = out.shape[:2]
+            crop_w = max(64, int(w / z) & ~1)
+            crop_h = max(64, int(h / z) & ~1)
+            lr = max(0, (w - crop_w) // 2) & ~1
+            tb = max(0, (h - crop_h) // 2) & ~1
+            out = out[tb : h - tb, lr : w - lr]
+
+        if (
+            abs(brightness) > 1e-3
+            or abs(contrast - 1.0) > 1e-3
+            or abs(saturation - 1.0) > 1e-3
+        ):
+            f = out.astype(np.float32) * (1.0 / 255.0)
+            if abs(saturation - 1.0) > 1e-3:
+                luma = f[:, :, 0:1] * 0.299 + f[:, :, 1:2] * 0.587 + f[:, :, 2:3] * 0.114
+                f = luma + float(saturation) * (f - luma)
+            if abs(contrast - 1.0) > 1e-3 or abs(brightness) > 1e-3:
+                f = (f - 0.5) * float(contrast) + 0.5 + float(brightness)
+            out = np.clip(f * 255.0, 0.0, 255.0).astype(np.uint8)
+
+        return np.ascontiguousarray(out)
+
+    @staticmethod
+    def _merge_frames_to_full_res(
+        frames: list[np.ndarray],
+        target_w: int = 4208,
+        target_h: int = 3120,
+    ) -> np.ndarray:
+        """Align a native burst via phase correlation, denoise-merge, and upscale to 4208x3120."""
+        if not frames:
+            raise ValueError("No frames supplied for full-resolution merge")
+        base_h, base_w = frames[0].shape[:2]
+        if len(frames) == 1:
+            merged_base = frames[0]
+        else:
+            ref_gray = cv2.cvtColor(frames[0], cv2.COLOR_RGB2GRAY).astype(np.float32)
+            acc = frames[0].astype(np.float32)
+            count = 1
+            for frm in frames[1:]:
+                if frm.shape[:2] != (base_h, base_w):
+                    continue
+                gray = cv2.cvtColor(frm, cv2.COLOR_RGB2GRAY).astype(np.float32)
+                (dx, dy), _resp = cv2.phaseCorrelate(ref_gray, gray)
+                if abs(dx) < 12.0 and abs(dy) < 12.0:
+                    mat = np.float32([[1.0, 0.0, -dx], [0.0, 1.0, -dy]])
+                    aligned = cv2.warpAffine(
+                        frm,
+                        mat,
+                        (base_w, base_h),
+                        flags=cv2.INTER_LINEAR,
+                        borderMode=cv2.BORDER_REPLICATE,
+                    )
+                    acc += aligned.astype(np.float32)
+                    count += 1
+            merged_base = np.clip(acc / float(count), 0.0, 255.0).astype(np.uint8)
+
+        if (base_w, base_h) != (target_w, target_h):
+            upscaled = cv2.resize(merged_base, (target_w, target_h), interpolation=cv2.INTER_LANCZOS4)
+        else:
+            upscaled = merged_base
+        blur = cv2.GaussianBlur(upscaled, (0, 0), 1.0)
+        sharp = cv2.addWeighted(upscaled, 1.30, blur, -0.30, 0)
+        return np.ascontiguousarray(sharp)
+
+    @staticmethod
+    def _unpack_nv12_file(path: str, width: int, height: int, meta: dict) -> Optional[np.ndarray]:
+        stride_y = int(meta.get("stride_y") or width)
+        stride_uv = int(meta.get("stride_uv") or stride_y)
+        off_y = int(meta.get("off_y") or 0)
+        off_uv = int(meta.get("off_uv") or (stride_y * height))
+
+        raw = np.fromfile(path, dtype=np.uint8)
+        need_uv_end = off_uv + (height // 2 - 1) * stride_uv + width
+        if raw.size < need_uv_end:
+            return None
+
+        if stride_y == width and stride_uv == width and off_y == 0 and off_uv == width * height:
+            nv12 = raw[: width * height * 3 // 2].reshape((height * 3 // 2, width))
+        else:
+            y_plane = raw[off_y : off_y + height * stride_y].reshape((height, stride_y))[:, :width]
+            uv_rows = height // 2
+            uv_plane = raw[off_uv : off_uv + uv_rows * stride_uv].reshape((uv_rows, stride_uv))[:, :width]
+            nv12 = np.vstack((y_plane, uv_plane))
+
+        return cv2.cvtColor(nv12, cv2.COLOR_YUV2RGB_NV12)
+
+    def _capture_libcamera_nv12_frames(
+        self,
+        cam_path: str,
+        width: int,
+        height: int,
+        warmup: int = 8,
+        keep: int = 1,
+        first_frame_timeout: float = 4.5,
+        total_timeout: float = 12.0,
+    ) -> list[np.ndarray]:
+        """Capture NV12 frames via isolated libcamerasrc subprocess so main process avoids libcamera init."""
+        helper = """
+import json, sys, time, gi
+gi.require_version("Gst", "1.0")
+gi.require_version("GstVideo", "1.0")
+from gi.repository import Gst, GstVideo
+Gst.init(None)
+out_dir, cam_path = sys.argv[1], sys.argv[2]
+w, h = int(sys.argv[3]), int(sys.argv[4])
+warmup, keep = int(sys.argv[5]), int(sys.argv[6])
+first_to, total_to = float(sys.argv[7]), float(sys.argv[8])
+pipe = Gst.parse_launch(
+    f'libcamerasrc camera-name="{cam_path}" ! '
+    f'video/x-raw,format=NV12,width={w},height={h} ! '
+    f'appsink name=s max-buffers=1 drop=true sync=false'
+)
+appsink = pipe.get_by_name("s")
+pipe.set_state(Gst.State.PLAYING)
+t0 = time.monotonic()
+deadline = t0 + total_to
+got = 0
+saved = 0
+meta = {"stride_y": w, "stride_uv": w, "off_y": 0, "off_uv": w * h, "saved": 0}
+while saved < keep:
+    now = time.monotonic()
+    if got == 0 and (now - t0) >= first_to:
+        break
+    if now >= deadline:
+        break
+    smp = appsink.emit("try-pull-sample", 200 * Gst.MSECOND)
+    if smp is None:
+        continue
+    if got == 0:
+        vi = GstVideo.VideoInfo.new_from_caps(smp.get_caps())
+        if vi:
+            n_planes = int(vi.finfo.n_planes) if vi.finfo else 1
+            meta["stride_y"] = int(vi.stride[0])
+            meta["stride_uv"] = int(vi.stride[1]) if n_planes > 1 else int(vi.stride[0])
+            meta["off_y"] = int(vi.offset[0])
+            meta["off_uv"] = int(vi.offset[1]) if n_planes > 1 else int(vi.stride[0] * h)
+    got += 1
+    if got > warmup:
+        buf = smp.get_buffer()
+        ok, mi = buf.map(Gst.MapFlags.READ)
+        if ok:
+            with open(f"{out_dir}/f{saved}.nv12", "wb") as f:
+                f.write(mi.data)
+            buf.unmap(mi)
+            saved += 1
+            meta["saved"] = saved
+pipe.set_state(Gst.State.NULL)
+pipe.get_state(1 * Gst.SECOND)
+with open(f"{out_dir}/meta.json", "w") as f:
+    json.dump(meta, f)
+sys.exit(0 if saved > 0 else 2)
+"""
+        frames: list[np.ndarray] = []
+        with tempfile.TemporaryDirectory(prefix="pinecam_raw_") as tmp_dir:
+            cmd = [
+                sys.executable,
+                "-c",
+                helper,
+                tmp_dir,
+                cam_path,
+                str(width),
+                str(height),
+                str(warmup),
+                str(keep),
+                f"{first_frame_timeout:.2f}",
+                f"{total_timeout:.2f}",
+            ]
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            deadline = time.monotonic() + total_timeout + 3.0
+            try:
+                while proc.poll() is None:
+                    if self._closing.is_set() or time.monotonic() > deadline:
+                        proc.terminate()
+                        try:
+                            proc.wait(timeout=1.5)
+                        except subprocess.TimeoutExpired:
+                            proc.kill()
+                            proc.wait(timeout=1.0)
+                        return []
+                    time.sleep(0.05)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=1.0)
+
+            if proc.returncode != 0:
+                return []
+            meta_path = os.path.join(tmp_dir, "meta.json")
+            if not os.path.exists(meta_path):
+                return []
+            with open(meta_path, "r") as mf:
+                meta = json.load(mf)
+            saved_n = int(meta.get("saved") or 0)
+            for idx in range(saved_n):
+                fpath = os.path.join(tmp_dir, f"f{idx}.nv12")
+                if os.path.exists(fpath):
+                    rgb = self._unpack_nv12_file(fpath, width, height, meta)
+                    if rgb is not None:
+                        frames.append(rgb)
+        return frames
+
     def _capture_highres_frame(
         self,
         cam: CameraInfo,
@@ -522,6 +795,9 @@ class CameraPipeline:
     ) -> Optional[tuple[bytes, int, int, float]]:
         """Temporarily run a one-shot full-resolution still pipeline and restore preview."""
         best_frame: Optional[tuple[bytes, int, int, float]] = None
+        use_libcamera_direct = (
+            self.resolution in ("2104x1560", "4208x3120") and bool(cam.camera_path)
+        )
         with self._lock:
             if self._closing.is_set():
                 return None
@@ -529,19 +805,6 @@ class CameraPipeline:
             time.sleep(0.35)
             w, h = map(int, self.resolution.split("x"))
             flip_method = self.get_effective_flip_method(cam)
-            out_w, out_h = self._oriented_dimensions(cam, w, h)
-            top, bottom, left, right = self._compute_crop_margins(out_w, out_h, self.zoom)
-
-            still_pipe_desc = (
-                f'pipewiresrc target-object="{cam.node_name}" do-timestamp=true ! '
-                f'video/x-raw,width={w},height={h} ! '
-                f'videoconvert ! '
-                f'videobalance brightness={self.brightness:.3f} contrast={self.contrast:.3f} saturation={self.saturation:.3f} ! '
-                f'videoflip method={flip_method} ! '
-                f'videocrop top={top} bottom={bottom} left={left} right={right} ! '
-                f'videoconvert ! video/x-raw,format=RGB ! '
-                f'appsink name=s max-buffers=1 drop=true sync=false'
-            )
 
             strobe_used = False
             try:
@@ -549,50 +812,125 @@ class CameraPipeline:
                     self.flash.strobe_on()
                     strobe_used = True
 
-                for attempt in range(2):
-                    still_pipe: Optional[Gst.Pipeline] = None
-                    try:
-                        still_pipe = Gst.parse_launch(still_pipe_desc)
-                        appsink = still_pipe.get_by_name("s")
-                        bus = still_pipe.get_bus()
-                        still_pipe.set_state(Gst.State.PLAYING)
-                        if self.on_stream_active:
-                            threading.Thread(target=self.on_stream_active, args=(cam,), daemon=True).start()
+                if use_libcamera_direct:
+                    raw_rgb: Optional[np.ndarray] = None
+                    if self.resolution == "2104x1560":
+                        frames = self._capture_libcamera_nv12_frames(
+                            cam.camera_path,
+                            2104,
+                            1560,
+                            warmup=8,
+                            keep=1,
+                            first_frame_timeout=4.5,
+                            total_timeout=10.0,
+                        )
+                        if frames:
+                            raw_rgb = frames[-1]
+                            self.last_capture_note = "2104×1560 native"
+                    else:
+                        if not self._native_4208_blocked:
+                            frames_full = self._capture_libcamera_nv12_frames(
+                                cam.camera_path,
+                                4208,
+                                3120,
+                                warmup=4,
+                                keep=1,
+                                first_frame_timeout=3.5,
+                                total_timeout=12.0,
+                            )
+                            if frames_full:
+                                raw_rgb = frames_full[-1]
+                                self.last_capture_note = "4208×3120 native 13MP"
+                            else:
+                                self._native_4208_blocked = True
 
-                        target_frames = 2
-                        got = 0
-                        deadline = time.monotonic() + 4.5
-                        smp = None
-                        msg = None
-                        while got < target_frames and time.monotonic() < deadline:
-                            if self._closing.is_set():
-                                break
-                            msg = bus.timed_pop_filtered(20 * Gst.MSECOND, Gst.MessageType.ERROR)
-                            if msg is not None:
-                                msg = None
-                                break
-                            smp = appsink.emit("try-pull-sample", 300 * Gst.MSECOND)
-                            if smp is not None:
-                                extracted = self._extract_rgb_from_sample(smp)
-                                smp = None
-                                if extracted is not None:
-                                    best_frame = extracted
-                                    got += 1
-                    finally:
-                        smp = None
-                        msg = None
-                        if still_pipe is not None:
-                            still_pipe.set_state(Gst.State.NULL)
-                            still_pipe.get_state(1 * Gst.SECOND)
-                        appsink = None
-                        bus = None
-                        still_pipe = None
-                        gc.collect()
+                        if raw_rgb is None and not self._closing.is_set():
+                            burst = self._capture_libcamera_nv12_frames(
+                                cam.camera_path,
+                                2104,
+                                1560,
+                                warmup=8,
+                                keep=4,
+                                first_frame_timeout=4.5,
+                                total_timeout=12.0,
+                            )
+                            if burst:
+                                raw_rgb = self._merge_frames_to_full_res(burst, 4208, 3120)
+                                self.last_capture_note = "4208×3120 (13MP MFSR)"
 
-                    if best_frame is not None or self._closing.is_set():
-                        break
-                    if attempt == 0:
-                        time.sleep(0.45)
+                    if raw_rgb is not None:
+                        proc_rgb = self._apply_flip_crop_balance(
+                            raw_rgb,
+                            flip_method,
+                            self.zoom,
+                            0.0,
+                            self.contrast,
+                            self.saturation,
+                        )
+                        oh, ow = proc_rgb.shape[:2]
+                        best_frame = (proc_rgb.tobytes(), ow, oh, time.monotonic())
+                else:
+                    out_w, out_h = self._oriented_dimensions(cam, w, h)
+                    top, bottom, left, right = self._compute_crop_margins(out_w, out_h, self.zoom)
+
+                    still_pipe_desc = (
+                        f'pipewiresrc target-object="{cam.node_name}" do-timestamp=true ! '
+                        f'video/x-raw,width={w},height={h} ! '
+                        f'videoconvert ! '
+                        f'videobalance brightness=0.0 contrast={self.contrast:.3f} saturation={self.saturation:.3f} hue=0.0 ! '
+                        f'videoflip method={flip_method} ! '
+                        f'videocrop top={top} bottom={bottom} left={left} right={right} ! '
+                        f'videoconvert ! video/x-raw,format=RGB ! '
+                        f'appsink name=s max-buffers=1 drop=true sync=false'
+                    )
+
+                    for attempt in range(2):
+                        still_pipe: Optional[Gst.Pipeline] = None
+                        try:
+                            still_pipe = Gst.parse_launch(still_pipe_desc)
+                            appsink = still_pipe.get_by_name("s")
+                            bus = still_pipe.get_bus()
+                            still_pipe.set_state(Gst.State.PLAYING)
+                            if self.on_stream_active:
+                                threading.Thread(target=self.on_stream_active, args=(cam,), daemon=True).start()
+
+                            # Allow RkISP1 AWB/AGC ~10 frames to converge so high-res stills avoid green cast
+                            target_frames = 10
+                            got = 0
+                            deadline = time.monotonic() + 6.5
+                            smp = None
+                            msg = None
+                            while got < target_frames and time.monotonic() < deadline:
+                                if self._closing.is_set():
+                                    break
+                                msg = bus.timed_pop_filtered(20 * Gst.MSECOND, Gst.MessageType.ERROR)
+                                if msg is not None:
+                                    msg = None
+                                    break
+                                smp = appsink.emit("try-pull-sample", 300 * Gst.MSECOND)
+                                if smp is not None:
+                                    extracted = self._extract_rgb_from_sample(smp)
+                                    smp = None
+                                    if extracted is not None:
+                                        best_frame = extracted
+                                        got += 1
+                        finally:
+                            smp = None
+                            msg = None
+                            if still_pipe is not None:
+                                still_pipe.set_state(Gst.State.NULL)
+                                still_pipe.get_state(1 * Gst.SECOND)
+                            appsink = None
+                            bus = None
+                            still_pipe = None
+                            gc.collect()
+
+                        if best_frame is not None or self._closing.is_set():
+                            break
+                        if attempt == 0:
+                            time.sleep(0.45)
+                    if best_frame is not None:
+                        self.last_capture_note = f"{w}×{h}"
             finally:
                 if strobe_used and flash_mode != "torch":
                     self.flash.strobe_off()
@@ -613,8 +951,10 @@ class CameraPipeline:
         os.makedirs(output_dir, exist_ok=True)
         cam = self.camera
         strobe_used = False
+        self.last_capture_note = ""
 
-        if cam and self.resolution != self.preview_resolution:
+        used_preview_frame = not (cam and self.resolution != self.preview_resolution)
+        if not used_preview_frame:
             frame = self._capture_highres_frame(cam, flash_mode)
         else:
             try:
@@ -628,12 +968,24 @@ class CameraPipeline:
             finally:
                 if strobe_used and flash_mode != "torch":
                     self.flash.strobe_off()
+            if frame:
+                self.last_capture_note = f"{frame[1]}×{frame[2]}"
 
         if not frame:
             raise RuntimeError("No camera frame available to capture")
 
         rgb_bytes, w, h, _ = frame
-        img = Image.frombytes("RGB", (w, h), rgb_bytes)
+        rgb_arr = np.frombuffer(rgb_bytes, dtype=np.uint8, count=w * h * 3).reshape((h, w, 3))
+        is_rear_imx258 = bool(cam and cam.facing == "rear" and ("imx258" in cam.sensor.lower() or cam.facing == "rear"))
+        proc_arr = apply_color_pipeline(
+            rgb_arr,
+            wb_mode=self.wb_mode,
+            exposure_ev=0.0 if used_preview_frame else self.exposure_ev,
+            color_calib=self.color_calibration,
+            is_rear_imx258=is_rear_imx258,
+            document_mode=(self.focus_mode == "documents"),
+        )
+        img = Image.fromarray(proc_arr, mode="RGB")
 
         # If front preview is mirrored, un-mirror saved photo unless user explicitly wants mirrored selfies
         if cam and cam.facing == "front" and self.mirror_preview and not mirror_saved_front:
@@ -653,10 +1005,22 @@ class CameraPipeline:
         exif[274] = 1
         exif[305] = "PineCamera"
         exif[306] = now.strftime("%Y:%m:%d %H:%M:%S")
+        if cam and self.last_capture_note:
+            tags = [f"{cam.sensor} {self.last_capture_note.replace('×', 'x')}"]
+            if self.wb_mode != "auto":
+                tags.append(f"WB:{get_wb_label(self.wb_mode)}")
+            if abs(self.exposure_ev) > 1e-2:
+                tags.append(f"EV:{self.exposure_ev:+.2f}")
+            if self.color_calibration and is_rear_imx258:
+                tags.append("Calib")
+            if self.focus_mode != "auto":
+                tags.append(self.focus_mode.title())
+            exif[270] = " ".join(tags)
         if gps_fix is not None:
             exif[0x8825] = self.build_gps_ifd(gps_fix)
 
-        img.save(out_path, format="JPEG", quality=92, exif=exif.tobytes())
+        jpeg_q = 94 if self.resolution == "4208x3120" else 92
+        img.save(out_path, format="JPEG", quality=jpeg_q, exif=exif.tobytes())
 
         exiftool = shutil.which("exiftool")
         if exiftool and cam:
@@ -682,47 +1046,125 @@ class CameraPipeline:
 
         return out_path
 
-    def autofocus_sweep(self, roi_norm: tuple[float, float] = (0.5, 0.5)) -> Optional[tuple[int, float]]:
-        """Run coarse-to-fine contrast autofocus sweep using dw9714 VCM lens."""
+    @staticmethod
+    def _compute_focus_score(patch: np.ndarray) -> float:
+        """Noise-robust, brightness-normalized sharpness metric (Tenengrad + Laplacian)."""
+        if patch.size == 0:
+            return 0.0
+        gray = cv2.cvtColor(patch, cv2.COLOR_RGB2GRAY) if patch.ndim == 3 else patch
+        blur = cv2.GaussianBlur(gray, (3, 3), 0)
+        gx = cv2.Sobel(blur, cv2.CV_32F, 1, 0, ksize=3)
+        gy = cv2.Sobel(blur, cv2.CV_32F, 0, 1, ksize=3)
+        tenengrad = float(np.mean(gx * gx + gy * gy))
+        lap = float(cv2.Laplacian(blur, cv2.CV_32F).var())
+        luma_norm = (float(np.mean(blur)) + 16.0) ** 2
+        return (tenengrad + 4.0 * lap) / luma_norm
+
+    def autofocus_sweep(
+        self,
+        roi_norm: tuple[float, float] = (0.5, 0.5),
+        mode: Optional[str] = None,
+    ) -> Optional[tuple[int, float]]:
+        """Run latency-aware coarse-fine-micro contrast AF sweep with anti-hysteresis settle."""
         if not self.focus.available or self._af_running:
             return None
+        preset_key = mode if (mode in FOCUS_MODE_PRESETS) else self.focus_mode
+        preset = FOCUS_MODE_PRESETS.get(preset_key, FOCUS_MODE_PRESETS["auto"])
+        min_pos = max(self.focus.min_val, int(preset["min_pos"]))
+        max_pos = min(self.focus.max_val, int(preset["max_pos"]))
+        coarse_step = int(preset["coarse_step"])
+        fine_half = int(preset["fine_half"])
+        fine_step = int(preset["fine_step"])
+        micro_half = int(preset["micro_half"])
+        micro_step = int(preset["micro_step"])
+        roi_frac = float(preset["roi_frac"])
+
         self._af_running = True
+        cache: dict[int, float] = {}
         try:
-            def score_at(pos: int) -> float:
-                self.focus.set_focus(pos)
-                t_set = time.monotonic() + 0.055
-                frame = self.get_latest_frame(min_timestamp=t_set, timeout=0.6)
-                if not frame:
-                    return 0.0
-                rgb, w, h, _ = frame
+            def eval_frame(frame_tuple: tuple[bytes, int, int, float]) -> float:
+                rgb, w, h, _ = frame_tuple
                 arr = np.frombuffer(rgb, dtype=np.uint8, count=w * h * 3).reshape((h, w, 3))
-                cx = int(max(0.15, min(0.85, roi_norm[0])) * w)
-                cy = int(max(0.15, min(0.85, roi_norm[1])) * h)
-                rw = max(64, w // 4)
-                rh = max(64, h // 4)
+                cx = int(max(0.12, min(0.88, roi_norm[0])) * w)
+                cy = int(max(0.12, min(0.88, roi_norm[1])) * h)
+                rw = max(64, int(w * roi_frac))
+                rh = max(64, int(h * roi_frac))
                 x0 = max(0, cx - rw // 2)
                 y0 = max(0, cy - rh // 2)
-                patch = arr[y0:min(h, y0 + rh), x0:min(w, x0 + rw)]
-                gray = cv2.cvtColor(patch, cv2.COLOR_RGB2GRAY)
-                return float(cv2.Laplacian(gray, cv2.CV_64F).var())
+                patch = arr[y0 : min(h, y0 + rh), x0 : min(w, x0 + rw)]
+                return self._compute_focus_score(patch)
 
-            coarse_positions = [0, 128, 256, 384, 512, 640, 768, 896, 1020]
-            best_pos = self.focus.get_focus() or 256
+            def wait_for_seq(target_seq: int, wait_s: float = 0.65) -> None:
+                deadline = time.monotonic() + wait_s
+                while self._frame_seq < target_seq and time.monotonic() < deadline:
+                    if self._closing.is_set():
+                        return
+                    time.sleep(0.015)
+
+            def score_at(pos: int, avg_frames: int = 1) -> float:
+                pos_c = max(min_pos, min(max_pos, int(pos)))
+                if pos_c in cache:
+                    return cache[pos_c]
+                seq0 = self._frame_seq
+                self.focus.set_focus(pos_c)
+                # Wait for VCM mechanical settling + PipeWire/ISP viewfinder latency (~2 rendered frames)
+                time.sleep(0.13)
+                wait_for_seq(seq0 + 2, wait_s=0.45)
+                if self._closing.is_set():
+                    return 0.0
+                frame = self.get_latest_frame(min_timestamp=time.monotonic() - 0.08, timeout=0.35)
+                if not frame:
+                    return 0.0
+                scores = [eval_frame(frame)]
+                for _ in range(max(0, avg_frames - 1)):
+                    next_seq = self._frame_seq + 1
+                    wait_for_seq(next_seq, wait_s=0.30)
+                    f2 = self.get_latest_frame_now()
+                    if f2:
+                        scores.append(eval_frame(f2))
+                sc = float(np.mean(scores))
+                cache[pos_c] = sc
+                return sc
+
+            coarse_positions = list(range(min_pos, max_pos + 1, coarse_step))
+            if coarse_positions[-1] != max_pos:
+                coarse_positions.append(max_pos)
+
+            best_pos = max(min_pos, min(max_pos, self.focus.get_focus() or int(preset["init_pos"])))
             best_score = -1.0
             for pos in coarse_positions:
-                sc = score_at(pos)
+                if self._closing.is_set():
+                    return None
+                sc = score_at(pos, avg_frames=1)
                 if sc > best_score:
                     best_score = sc
                     best_pos = pos
 
-            fine_start = max(self.focus.min_val, best_pos - 72)
-            fine_end = min(self.focus.max_val, best_pos + 72)
-            for pos in range(fine_start, fine_end + 1, 24):
-                sc = score_at(pos)
+            fine_start = max(min_pos, best_pos - fine_half)
+            fine_end = min(max_pos, best_pos + fine_half)
+            for pos in range(fine_start, fine_end + 1, fine_step):
+                if self._closing.is_set():
+                    return None
+                sc = score_at(pos, avg_frames=1)
                 if sc > best_score:
                     best_score = sc
                     best_pos = pos
 
+            micro_start = max(min_pos, best_pos - micro_half)
+            micro_end = min(max_pos, best_pos + micro_half)
+            for pos in range(micro_start, micro_end + 1, micro_step):
+                if self._closing.is_set():
+                    return None
+                sc = score_at(pos, avg_frames=1)
+                if sc > best_score:
+                    best_score = sc
+                    best_pos = pos
+
+            # Approach final focus from the low side to avoid dw9714 VCM hysteresis
+            approach = max(min_pos, best_pos - 16)
+            if approach < best_pos:
+                self.focus.set_focus(approach)
+                time.sleep(0.06)
             self.focus.set_focus(best_pos)
             return best_pos, best_score
         finally:
@@ -766,7 +1208,7 @@ class CameraPipeline:
                 f'pipewiresrc target-object="{cam.node_name}" do-timestamp=true name=src ! '
                 f'video/x-raw,width={w},height={h} ! '
                 f'videoconvert ! '
-                f'videobalance name=bal brightness={self.brightness:.3f} contrast={self.contrast:.3f} saturation={self.saturation:.3f} ! '
+                f'videobalance name=bal brightness={self.brightness:.3f} contrast={self.contrast:.3f} saturation={self.saturation:.3f} hue={self.hue:.3f} ! '
                 f'videoflip name=flip method={flip_method} ! '
                 f'videocrop name=crop top={top} bottom={bottom} left={left} right={right} ! '
                 f'tee name=t '

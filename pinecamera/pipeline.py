@@ -26,7 +26,13 @@ from gi.repository import GLib, Gst, GstVideo
 
 from .color_calib import apply_color_pipeline, get_wb_label, get_wb_preview_hue
 from .gps import GPSFix
-from .hardware import FOCUS_MODE_PRESETS, CameraInfo, FlashController, FocusController
+from .hardware import (
+    FOCUS_MODE_PRESETS,
+    BatteryPowerMonitor,
+    CameraInfo,
+    FlashController,
+    FocusController,
+)
 
 Gst.init(None)
 
@@ -51,9 +57,11 @@ class CameraPipeline:
         on_paintable: Optional[Callable[[object], None]] = None,
         on_error: Optional[Callable[[str], None]] = None,
         on_stream_active: Optional[Callable[[CameraInfo], None]] = None,
+        battery: Optional[BatteryPowerMonitor] = None,
     ) -> None:
         self.flash = flash
         self.focus = focus
+        self.battery = battery or BatteryPowerMonitor()
         self.on_paintable = on_paintable
         self.on_error = on_error
         self.on_stream_active = on_stream_active
@@ -96,6 +104,7 @@ class CameraPipeline:
         self._frame_seq: int = 0
         self._last_frame_monotonic: float = 0.0
         self._preview_started_at: float = 0.0
+        self._stream_image_orientation: Optional[str] = None
 
     def get_effective_flip_method(
         self,
@@ -167,6 +176,7 @@ class CameraPipeline:
 
             self.preview_resolution = self.preview_resolution_for(self.resolution)
             w, h = map(int, self.preview_resolution.split("x"))
+            fps = self.battery.recommended_preview_fps()
             flip_method = self.get_effective_flip_method(camera)
             out_w, out_h = self._oriented_dimensions(camera, w, h)
             top, bottom, left, right = self._compute_crop_margins(out_w, out_h, self.zoom)
@@ -174,7 +184,7 @@ class CameraPipeline:
             pipe_desc = (
                 f'pipewiresrc target-object="{camera.node_name}" do-timestamp=true name=src ! '
                 f'video/x-raw,width={w},height={h} ! '
-                f'videoconvert ! '
+                f'videorate drop-only=true ! video/x-raw,width={w},height={h},framerate={fps}/1 ! '
                 f'videobalance name=bal brightness={self.brightness:.3f} contrast={self.contrast:.3f} saturation={self.saturation:.3f} hue={self.hue:.3f} ! '
                 f'videoflip name=flip method={flip_method} ! '
                 f'videocrop name=crop top={top} bottom={bottom} left={left} right={right} ! '
@@ -185,6 +195,7 @@ class CameraPipeline:
             self._frame_seq = 0
             self._last_frame_monotonic = time.monotonic()
             self._preview_started_at = self._last_frame_monotonic
+            self._stream_image_orientation = None
             self._launch_pipeline(pipe_desc)
 
     def start_preview_async(
@@ -297,10 +308,40 @@ class CameraPipeline:
     def _on_bus_message(self, _bus: Gst.Bus, msg: Gst.Message, owner_pipe: Gst.Pipeline, launched_gen: int) -> None:
         if self._pipeline is not owner_pipe or self._op_gen != launched_gen:
             return
+        if msg.type == Gst.MessageType.TAG:
+            tags = msg.parse_tag()
+            ok, orient = tags.get_string("image-orientation")
+            if ok and orient in ("rotate-0", "rotate-90", "rotate-180", "rotate-270"):
+                self._stream_image_orientation = orient
+            return
         if msg.type == Gst.MessageType.ERROR:
             err, dbg = msg.parse_error()
             if self.on_error:
                 self.on_error(f"{err.message} ({dbg})" if dbg else err.message)
+
+    def get_display_image_orientation(self, camera: Optional[CameraInfo] = None) -> str:
+        """Return the PipeWire image-orientation tag that gtk4paintablesink applies on top of videoflip."""
+        if self._stream_image_orientation in ("rotate-0", "rotate-90", "rotate-180", "rotate-270"):
+            return self._stream_image_orientation
+        cam = camera or self.camera
+        if not cam:
+            return "rotate-0"
+        return {
+            270: "rotate-90",
+            90: "rotate-270",
+            180: "rotate-180",
+        }.get(int(cam.sensor_rotation) % 360, "rotate-0")
+
+    @staticmethod
+    def apply_image_orientation_pil(img: Image.Image, image_orientation: str) -> Image.Image:
+        """Rotate a PIL image to match gtk4paintablesink's automatic image-orientation transform."""
+        if image_orientation == "rotate-90":
+            return img.transpose(Image.Transpose.ROTATE_270)
+        if image_orientation == "rotate-270":
+            return img.transpose(Image.Transpose.ROTATE_90)
+        if image_orientation == "rotate-180":
+            return img.transpose(Image.Transpose.ROTATE_180)
+        return img
 
     @staticmethod
     def _extract_rgb_from_sample(sample: Gst.Sample) -> Optional[tuple[bytes, int, int, float]]:
@@ -463,11 +504,18 @@ class CameraPipeline:
 
     def get_latest_frame_now(self) -> Optional[tuple[bytes, int, int, float]]:
         """Non-blocking snapshot of the sink's current last-sample as RGB."""
-        sink = self._sink_elem
-        if not sink:
+        if self._closing.is_set():
             return None
-        sample = sink.get_property("last-sample")
-        return self._extract_rgb_from_sample(sample) if sample else None
+        if not self._lock.acquire(blocking=False):
+            return None
+        try:
+            sink = self._sink_elem
+            if not sink or self._pipeline is None:
+                return None
+            sample = sink.get_property("last-sample")
+            return self._extract_rgb_from_sample(sample) if sample else None
+        finally:
+            self._lock.release()
 
     def get_latest_frame(
         self,
@@ -854,8 +902,17 @@ sys.exit(0 if saved > 0 else 2)
             time.sleep(0.18)
             w, h = map(int, self.resolution.split("x"))
             flip_method = self.get_effective_flip_method(cam)
+            low_batt = self.battery.is_low_power_battery()
+            color_workers = self.battery.recommended_worker_threads()
 
             strobe_used = False
+
+            def _release_strobe() -> None:
+                nonlocal strobe_used
+                if strobe_used and flash_mode != "torch":
+                    self.flash.strobe_off()
+                    strobe_used = False
+
             try:
                 if flash_mode == "on" and cam.has_flash and self.flash.available:
                     self.flash.strobe_on()
@@ -875,9 +932,11 @@ sys.exit(0 if saved > 0 else 2)
                             first_frame_timeout=4.5,
                             total_timeout=10.0,
                         )
+                        _release_strobe()
                         if frames:
                             raw_rgb = frames[-1]
                             self.last_capture_note = "2104×1560 native"
+                        del frames
                     else:
                         if not self._native_4208_blocked:
                             frames_full = self._capture_libcamera_nv12_frames(
@@ -891,27 +950,32 @@ sys.exit(0 if saved > 0 else 2)
                                 total_timeout=10.0,
                             )
                             if frames_full:
+                                _release_strobe()
                                 raw_rgb = frames_full[-1]
                                 self.last_capture_note = "4208×3120 native 13MP"
-                            else:
+                            del frames_full
+                            if raw_rgb is None:
                                 self._native_4208_blocked = True
 
                         if raw_rgb is None and not self._closing.is_set():
+                            burst_keep = 1 if low_batt else 2
                             burst = self._capture_libcamera_nv12_frames(
                                 cam.camera_path,
                                 2104,
                                 1560,
                                 min_warmup=5,
                                 max_warmup=15,
-                                keep=2,
+                                keep=burst_keep,
                                 first_frame_timeout=4.5,
                                 total_timeout=10.0,
                             )
+                            _release_strobe()
                             if burst:
                                 # Merge, flip/crop, color-calibrate, and sharpen at 2104x1560 (4x faster), then 2x cubic upscale
                                 merged_base = self._merge_frames_to_full_res(
                                     burst, 4208, 3120, upscale=False
                                 )
+                                del burst
                                 proc_base = self._apply_flip_crop_balance(
                                     merged_base,
                                     flip_method,
@@ -920,6 +984,7 @@ sys.exit(0 if saved > 0 else 2)
                                     self.contrast,
                                     self.saturation,
                                 )
+                                del merged_base
                                 proc_base = apply_color_pipeline(
                                     proc_base,
                                     wb_mode=self.wb_mode,
@@ -928,16 +993,26 @@ sys.exit(0 if saved > 0 else 2)
                                     is_rear_imx258=is_rear_imx258,
                                     sensor=cam.sensor or cam.facing,
                                     document_mode=(self.focus_mode == "documents"),
+                                    max_workers=color_workers,
                                 )
                                 blur = cv2.GaussianBlur(proc_base, (0, 0), 0.9)
                                 proc_base = cv2.addWeighted(proc_base, 1.25, blur, -0.25, 0)
+                                del blur
                                 bh, bw = proc_base.shape[:2]
                                 upscaled = np.ascontiguousarray(
                                     cv2.resize(proc_base, (bw * 2, bh * 2), interpolation=cv2.INTER_CUBIC)
                                 )
+                                del proc_base
                                 self._last_frame_color_applied = True
-                                self.last_capture_note = "4208×3120 (13MP MFSR)"
+                                self.last_capture_note = (
+                                    "4208×3120 (13MP Eco)" if burst_keep == 1 else "4208×3120 (13MP MFSR)"
+                                )
                                 best_frame = (upscaled.tobytes(), bw * 2, bh * 2, time.monotonic())
+                                del upscaled
+                            else:
+                                del burst
+                        else:
+                            _release_strobe()
 
                     if raw_rgb is not None and best_frame is None:
                         proc_rgb = self._apply_flip_crop_balance(
@@ -948,8 +1023,10 @@ sys.exit(0 if saved > 0 else 2)
                             self.contrast,
                             self.saturation,
                         )
+                        del raw_rgb
                         oh, ow = proc_rgb.shape[:2]
                         best_frame = (proc_rgb.tobytes(), ow, oh, time.monotonic())
+                        del proc_rgb
                 else:
                     out_w, out_h = self._oriented_dimensions(cam, w, h)
                     top, bottom, left, right = self._compute_crop_margins(out_w, out_h, self.zoom)
@@ -1010,12 +1087,13 @@ sys.exit(0 if saved > 0 else 2)
                             break
                         if attempt == 0:
                             time.sleep(0.45)
+                    _release_strobe()
                     if best_frame is not None:
                         self.last_capture_note = f"{w}×{h}"
             finally:
-                if strobe_used and flash_mode != "torch":
-                    self.flash.strobe_off()
+                _release_strobe()
                 time.sleep(0.18)
+                gc.collect()
 
         # Restore live preview outside self._lock so GTK main thread can acquire self._lock cleanly
         self._restore_preview_on_main(cam)
@@ -1057,6 +1135,7 @@ sys.exit(0 if saved > 0 else 2)
             raise RuntimeError("No camera frame available to capture")
 
         rgb_bytes, w, h, _ = frame
+        frame = None
         rgb_arr = np.frombuffer(rgb_bytes, dtype=np.uint8, count=w * h * 3).reshape((h, w, 3))
         is_rear_imx258 = bool(cam and cam.facing == "rear")
         sensor_id = (cam.sensor or cam.facing) if cam else "rear"
@@ -1071,12 +1150,26 @@ sys.exit(0 if saved > 0 else 2)
                 is_rear_imx258=is_rear_imx258,
                 sensor=sensor_id,
                 document_mode=(self.focus_mode == "documents"),
+                max_workers=self.battery.recommended_worker_threads(),
             )
         img = Image.fromarray(proc_arr, mode="RGB")
+        del proc_arr, rgb_arr, rgb_bytes
 
-        # If front preview is mirrored, un-mirror saved photo unless user explicitly wants mirrored selfies
+        # Apply the same stream image-orientation tag rotation gtk4paintablesink displays on live preview
+        display_orient = self.get_display_image_orientation(cam)
+        oriented_img = self.apply_image_orientation_pil(img, display_orient)
+        if oriented_img is not img:
+            img.close()
+            img = oriented_img
+
+        if used_preview_frame:
+            self.last_capture_note = f"{img.width}×{img.height}"
+
+        # If front preview is mirrored, un-mirror left/right on the upright photo unless mirrored selfies requested
         if cam and cam.facing == "front" and self.mirror_preview and not mirror_saved_front:
-            img = ImageOps.mirror(img)
+            mirrored_img = ImageOps.mirror(img)
+            img.close()
+            img = mirrored_img
 
         now = datetime.now()
         base = now.strftime("IMG_%Y%m%d_%H%M%S")
@@ -1107,7 +1200,12 @@ sys.exit(0 if saved > 0 else 2)
             exif[0x8825] = self.build_gps_ifd(gps_fix)
 
         jpeg_q = 94 if self.resolution == "4208x3120" else 92
-        img.save(out_path, format="JPEG", quality=jpeg_q, exif=exif.tobytes())
+        try:
+            img.save(out_path, format="JPEG", quality=jpeg_q, exif=exif.tobytes())
+        finally:
+            img.close()
+            del img
+            gc.collect()
 
         exiftool = shutil.which("exiftool")
         if exiftool and cam:

@@ -1,0 +1,112 @@
+window.pinedoctor-window {
+    background-color: #101218;
+}
+
+.score-card {
+    background-color: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 16px;
+    padding: 12px 14px;
+}
+
+.score-good {
+    color: #34c759;
+    font-size: 28px;
+    font-weight: 800;
+}
+
+.score-warn {
+    color: #ff9f0a;
+    font-size: 28px;
+    font-weight: 800;
+}
+
+.score-bad {
+    color: #ff453a;
+    font-size: 28px;
+    font-weight: 800;
+}
+
+.metric-card {
+    background-color: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    border-radius: 12px;
+    padding: 9px 11px;
+}
+
+.metric-title {
+    font-size: 11px;
+    font-weight: 700;
+    color: rgba(255, 255, 255, 0.62);
+}
+
+.metric-value {
+    font-size: 13px;
+    font-weight: 700;
+}
+
+.pill-status {
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 800;
+    padding: 2px 8px;
+}
+
+.pill-ok {
+    background-color: rgba(52, 199, 89, 0.22);
+    color: #4cd964;
+}
+
+.pill-warn {
+    background-color: rgba(255, 159, 10, 0.24);
+    color: #ffb340;
+}
+
+.pill-error {
+    background-color: rgba(255, 69, 58, 0.25);
+    color: #ff6961;
+}
+
+.pill-info {
+    background-color: rgba(100, 149, 237, 0.24);
+    color: #82b1ff;
+}
+
+.diag-card {
+    background-color: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    border-radius: 12px;
+    padding: 10px 12px;
+}
+
+.filter-chip {
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 3px 10px;
+}
+
+.sudo-pill-locked {
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 3px 10px;
+}
+
+.sudo-pill-unlocked {
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 3px 10px;
+    background-color: rgba(255, 159, 10, 0.24);
+    color: #ff9f0a;
+    border: 1px solid rgba(255, 159, 10, 0.55);
+}
+
+.cmd-box {
+    font-family: monospace;
+    font-size: 11px;
+    background-color: rgba(0, 0, 0, 0.35);
+    border-radius: 8px;
+    padding: 6px 8px;
+}

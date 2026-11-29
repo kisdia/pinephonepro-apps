@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import re
+import threading
 import urllib.parse
 from typing import Optional
 
@@ -19,6 +20,8 @@ ZBAR_LIB_PATH = "/usr/lib/aarch64-linux-gnu/libzbar.so.0"
 Y800_FOURCC = int.from_bytes(b"Y800", "little")
 ZBAR_CFG_ENABLE = 0
 ZBAR_NONE = 0
+ZBAR_DATABAR = 34
+ZBAR_DATABAR_EXP = 35
 
 _URL_IN_TEXT_RE = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
 _WWW_URL_RE = re.compile(r"^www\.[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:/[^\s]*)?$", re.IGNORECASE)
@@ -57,6 +60,8 @@ class QRScanner:
     """Lightweight ZBar QR and barcode decoder using libzbar.so.0 with OpenCV fallback."""
 
     def __init__(self, lib_path: str = ZBAR_LIB_PATH) -> None:
+        self._lock = threading.Lock()
+        self._closed = False
         self.available = False
         self._lib: Optional[ctypes.CDLL] = None
         self._scanner = None
@@ -67,6 +72,9 @@ class QRScanner:
             scanner = lib.zbar_image_scanner_create()
             if scanner:
                 lib.zbar_image_scanner_set_config(scanner, 0, ZBAR_CFG_ENABLE, 1)
+                # Disable buggy ZBar DataBar decoders that assert in decoder/databar.c on camera noise
+                lib.zbar_image_scanner_set_config(scanner, ZBAR_DATABAR, ZBAR_CFG_ENABLE, 0)
+                lib.zbar_image_scanner_set_config(scanner, ZBAR_DATABAR_EXP, ZBAR_CFG_ENABLE, 0)
                 self._lib = lib
                 self._scanner = scanner
                 self.available = True
@@ -110,48 +118,59 @@ class QRScanner:
         lib.zbar_get_symbol_name.restype = ctypes.c_char_p
 
     def _scan_gray_zbar(self, gray: np.ndarray) -> list[tuple[str, str]]:
-        if not self._lib or not self._scanner:
-            return []
         scan_h, scan_w = gray.shape[0], gray.shape[1]
         gray_bytes = np.ascontiguousarray(gray).tobytes()
         buf_c = ctypes.create_string_buffer(gray_bytes, len(gray_bytes))
 
-        img = self._lib.zbar_image_create()
-        if not img:
-            return []
+        with self._lock:
+            if self._closed or not self._lib or not self._scanner:
+                return []
+            img = self._lib.zbar_image_create()
+            if not img:
+                return []
 
-        results: list[tuple[str, str]] = []
-        try:
-            self._lib.zbar_image_set_format(img, Y800_FOURCC)
-            self._lib.zbar_image_set_size(img, scan_w, scan_h)
-            self._lib.zbar_image_set_data(img, buf_c, len(gray_bytes), None)
-            n = self._lib.zbar_scan_image(self._scanner, img)
-            if n > 0:
-                sym = self._lib.zbar_image_first_symbol(img)
-                while sym:
-                    raw_data = self._lib.zbar_symbol_get_data(sym)
-                    sym_type = self._lib.zbar_symbol_get_type(sym)
-                    type_name_b = self._lib.zbar_get_symbol_name(sym_type)
-                    type_name = type_name_b.decode("utf-8", errors="replace") if type_name_b else "QR"
-                    if raw_data:
-                        text = raw_data.decode("utf-8", errors="replace").strip()
-                        if text:
-                            results.append((type_name, text))
-                    sym = self._lib.zbar_symbol_next(sym)
-        finally:
-            self._lib.zbar_image_destroy(img)
-        return results
+            results: list[tuple[str, str]] = []
+            try:
+                self._lib.zbar_image_set_format(img, Y800_FOURCC)
+                self._lib.zbar_image_set_size(img, scan_w, scan_h)
+                self._lib.zbar_image_set_data(img, buf_c, len(gray_bytes), None)
+                n = self._lib.zbar_scan_image(self._scanner, img)
+                if n > 0:
+                    sym = self._lib.zbar_image_first_symbol(img)
+                    while sym:
+                        raw_data = self._lib.zbar_symbol_get_data(sym)
+                        sym_type = self._lib.zbar_symbol_get_type(sym)
+                        type_name_b = self._lib.zbar_get_symbol_name(sym_type)
+                        type_name = type_name_b.decode("utf-8", errors="replace") if type_name_b else "QR"
+                        if raw_data:
+                            text = raw_data.decode("utf-8", errors="replace").strip()
+                            if text:
+                                results.append((type_name, text))
+                        sym = self._lib.zbar_symbol_next(sym)
+            finally:
+                self._lib.zbar_image_destroy(img)
+            return results
 
-    def scan_rgb_frame(self, rgb_bytes: bytes, width: int, height: int) -> list[tuple[str, str]]:
-        """Scan a full-resolution RGB24 frame buffer and return decoded (symbol_type, text) pairs."""
-        if not self.available:
+    def scan_rgb_frame(
+        self,
+        rgb_bytes: bytes,
+        width: int,
+        height: int,
+        *,
+        aggressive: bool = True,
+    ) -> list[tuple[str, str]]:
+        """Scan an RGB24 frame buffer and return decoded (symbol_type, text) pairs."""
+        if not self.available or self._closed:
             return []
         expected = width * height * 3
         if len(rgb_bytes) < expected:
             return []
 
         arr = np.frombuffer(rgb_bytes, dtype=np.uint8, count=expected).reshape((height, width, 3))
-        # Fast integer luminance conversion at full viewfinder resolution (preserves small QR modules)
+        if not aggressive and width >= 640 and height >= 480:
+            arr = arr[::2, ::2]
+
+        # Fast integer luminance conversion
         gray = (
             (arr[:, :, 0].astype(np.uint16) * 77
              + arr[:, :, 1].astype(np.uint16) * 150
@@ -159,7 +178,7 @@ class QRScanner:
         ).astype(np.uint8)
 
         results = self._scan_gray_zbar(gray)
-        if results or self._cv_detector is None or cv2 is None:
+        if not aggressive or results or self._cv_detector is None or cv2 is None or self._closed:
             return results
 
         try:
@@ -179,6 +198,9 @@ class QRScanner:
         return []
 
     def close(self) -> None:
-        if self._lib and self._scanner:
-            self._lib.zbar_image_scanner_destroy(self._scanner)
-            self._scanner = None
+        with self._lock:
+            self._closed = True
+            self.available = False
+            if self._lib and self._scanner:
+                self._lib.zbar_image_scanner_destroy(self._scanner)
+                self._scanner = None

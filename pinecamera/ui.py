@@ -314,7 +314,7 @@ class CameraWindow(Adw.ApplicationWindow):
 
         if self.cameras:
             self._activate_camera(0)
-            self._qr_timer_id = GLib.timeout_add(1200, self._poll_qr_scan)
+            self._qr_timer_id = GLib.timeout_add(2000, self._poll_qr_scan)
             self._watchdog_timer_id = GLib.timeout_add(3500, self._check_preview_health)
             self._ae_timer_id = GLib.timeout_add(600, self._poll_front_ae)
         else:
@@ -1482,12 +1482,12 @@ class CameraWindow(Adw.ApplicationWindow):
             self.photo_mode_btn.add_css_class("mode-active")
             self.shutter_inner.add_css_class("shutter-inner-photo")
             self.shutter_btn.set_tooltip_text("Capture")
-            self._restart_qr_timer(1200)
+            self._restart_qr_timer(2000)
         elif mode == "video":
             self.video_mode_btn.add_css_class("mode-active")
             self.shutter_inner.add_css_class("shutter-inner-video")
             self.shutter_btn.set_tooltip_text("Record Video")
-            self._restart_qr_timer(1200)
+            self._restart_qr_timer(2000)
         else:
             self.qr_mode_btn.add_css_class("mode-active")
             self.shutter_inner.add_css_class("shutter-inner-qr")
@@ -1641,10 +1641,12 @@ class CameraWindow(Adw.ApplicationWindow):
         if (
             self._cleaned_up
             or self._viewfinder_paused
+            or self._capture_busy
             or self._qr_scan_busy
             or not self.qr_enabled
             or not self.qr_scanner.available
             or self.pipeline.is_recording
+            or self.pipeline._af_running
         ):
             return True
         frame = self.pipeline.get_latest_frame_now()
@@ -1652,12 +1654,13 @@ class CameraWindow(Adw.ApplicationWindow):
             return True
 
         rgb_bytes, w, h, _ = frame
+        aggressive = self.mode == "qr"
         self._qr_scan_busy = True
 
         def _scan() -> None:
             try:
-                hits = self.qr_scanner.scan_rgb_frame(rgb_bytes, w, h)
-                if hits:
+                hits = self.qr_scanner.scan_rgb_frame(rgb_bytes, w, h, aggressive=aggressive)
+                if hits and not self._cleaned_up:
                     _sym_type, text = hits[0]
                     GLib.idle_add(self._show_qr_result, text)
             finally:

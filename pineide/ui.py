@@ -46,9 +46,11 @@ class PineIDEWindow(Adw.ApplicationWindow):
         self._suppress_dirty = False
         self._dirty = False
         self._busy = False
+        self._send_pending = False
         self._cancel_event: Optional[threading.Event] = None
         self._ptt_timer_id: Optional[int] = None
         self._ptt_active: bool = False
+        self._ptt_stopping: bool = False
         self._vte_pid: int = -1
         self._cleaned_up = False
 
@@ -121,6 +123,7 @@ class PineIDEWindow(Adw.ApplicationWindow):
         self._build_files_tab()
         self._build_editor_tab()
         self._build_terminal_tab()
+        self.view_stack.connect("notify::visible-child-name", self._on_view_changed)
 
     def _build_gemini_tab(self) -> None:
         outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin_top=6, margin_bottom=6, margin_start=8, margin_end=8)
@@ -153,7 +156,7 @@ class PineIDEWindow(Adw.ApplicationWindow):
         self.ptt_banner = Gtk.Button(label="● Recording voice… release or tap to stop")
         self.ptt_banner.add_css_class("ptt-banner")
         self.ptt_banner.set_visible(False)
-        self.ptt_banner.connect("clicked", lambda *_: self._stop_ptt_recording())
+        self.ptt_banner.connect("clicked", lambda *_: GLib.idle_add(self._stop_ptt_recording))
         outer.append(self.ptt_banner)
 
         # Attachments & Open-file toggle strip
@@ -211,24 +214,12 @@ class PineIDEWindow(Adw.ApplicationWindow):
         ptt_icon.set_valign(Gtk.Align.CENTER)
         self.ptt_btn.set_child(ptt_icon)
 
-        # EventControllerLegacy + GestureClick ensure pressed AND end/cancel/touch-end always fire
-        ptt_ctrl = Gtk.EventControllerLegacy()
-        ptt_ctrl.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
-        ptt_ctrl.connect("event", self._on_ptt_widget_event)
-        self.ptt_btn.add_controller(ptt_ctrl)
-
         ptt_gesture = Gtk.GestureClick()
-        ptt_gesture.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
-        ptt_gesture.connect("pressed", lambda *_a: self._start_ptt_recording())
-        ptt_gesture.connect("released", lambda *_a: self._stop_ptt_recording())
-        ptt_gesture.connect("cancel", lambda *_a: self._stop_ptt_recording())
-        ptt_gesture.connect("end", lambda *_a: self._stop_ptt_recording())
+        ptt_gesture.connect("pressed", lambda *_a: GLib.idle_add(self._start_ptt_recording))
+        ptt_gesture.connect("released", lambda *_a: GLib.idle_add(self._stop_ptt_recording))
+        ptt_gesture.connect("cancel", lambda *_a: GLib.idle_add(self._stop_ptt_recording))
+        ptt_gesture.connect("end", lambda *_a: GLib.idle_add(self._stop_ptt_recording))
         self.ptt_btn.add_controller(ptt_gesture)
-
-        win_ptt_ctrl = Gtk.EventControllerLegacy()
-        win_ptt_ctrl.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
-        win_ptt_ctrl.connect("event", self._on_window_ptt_release)
-        self.add_controller(win_ptt_ctrl)
 
         self.send_btn = Gtk.Button(icon_name="go-up-symbolic", tooltip_text="Send Prompt")
         self.send_btn.add_css_class("suggested-action")
@@ -531,7 +522,7 @@ class PineIDEWindow(Adw.ApplicationWindow):
         api_group.add(model_row)
         page.add(api_group)
 
-        behavior_group = Adw.PreferencesGroup(title="Voice, Editor & Root Controls")
+        behavior_group = Adw.PreferencesGroup(title="Voice, Editor &amp; Root Controls")
         confirm_row = Adw.SwitchRow(
             title="Confirm before sudo commands",
             subtitle="Ask before Gemini runs elevated commands",
@@ -625,10 +616,20 @@ class PineIDEWindow(Adw.ApplicationWindow):
         self.chat_box.append(box)
 
     def _scroll_chat_bottom(self) -> bool:
+        if self._cleaned_up:
+            return False
         vadj = self.chat_scroll.get_vadjustment()
         if vadj is not None:
             vadj.set_value(max(0.0, vadj.get_upper() - vadj.get_page_size()))
         return False
+
+    def _copy_text(self, text: str) -> None:
+        if not text:
+            return
+        display = Gdk.Display.get_default()
+        if display is not None:
+            display.get_clipboard().set(text)
+            self.toast_overlay.add_toast(Adw.Toast(title="Copied reply to clipboard"))
 
     def _append_chat_bubble(
         self,
@@ -640,7 +641,9 @@ class PineIDEWindow(Adw.ApplicationWindow):
         if tool_logs:
             exp = Gtk.Expander(label=f"Ran {len(tool_logs)} tool action(s)")
             exp.add_css_class("chat-tool-card")
-            log_lbl = Gtk.Label(label="\n".join(tool_logs), xalign=0, wrap=True, selectable=True)
+            exp.set_focusable(False)
+            log_lbl = Gtk.Label(label="\n".join(tool_logs), xalign=0, wrap=True, selectable=False)
+            log_lbl.set_focusable(False)
             log_lbl.add_css_class("dim-label")
             exp.set_child(log_lbl)
             self.chat_box.append(exp)
@@ -650,12 +653,26 @@ class PineIDEWindow(Adw.ApplicationWindow):
 
         if badges:
             b_lbl = Gtk.Label(label=" · ".join(badges), xalign=0, wrap=True)
+            b_lbl.set_focusable(False)
             b_lbl.add_css_class("dim-label")
             bubble.append(b_lbl)
 
         if text:
-            lbl = Gtk.Label(label=text, xalign=0, wrap=True, selectable=True)
-            bubble.append(lbl)
+            lbl = Gtk.Label(label=text, xalign=0, wrap=True, selectable=False)
+            lbl.set_focusable(False)
+            if role == "model":
+                row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+                lbl.set_hexpand(True)
+                copy_btn = Gtk.Button(icon_name="edit-copy-symbolic", tooltip_text="Copy Reply")
+                copy_btn.add_css_class("flat")
+                copy_btn.set_valign(Gtk.Align.START)
+                copy_btn.set_focusable(False)
+                copy_btn.connect("clicked", lambda *_a, t=text: self._copy_text(t))
+                row.append(lbl)
+                row.append(copy_btn)
+                bubble.append(row)
+            else:
+                bubble.append(lbl)
 
         self.chat_box.append(bubble)
         GLib.idle_add(self._scroll_chat_bottom)
@@ -709,36 +726,9 @@ class PineIDEWindow(Adw.ApplicationWindow):
         dlg = CameraCaptureDialog(self, on_captured=self.add_camera_attachment)
         dlg.present(self)
 
-    def _on_ptt_widget_event(self, ctrl: Gtk.EventControllerLegacy, event: Optional[Gdk.Event]) -> bool:
-        ev = event if event is not None else ctrl.get_current_event()
-        if ev is None:
+    def _start_ptt_recording(self) -> bool:
+        if self._cleaned_up or self._busy or self._ptt_active or self._ptt_stopping:
             return False
-        etype = ev.get_event_type()
-        if etype in (Gdk.EventType.TOUCH_BEGIN, Gdk.EventType.BUTTON_PRESS):
-            self._start_ptt_recording()
-            return False
-        if etype in (Gdk.EventType.TOUCH_END, Gdk.EventType.TOUCH_CANCEL, Gdk.EventType.BUTTON_RELEASE):
-            self._stop_ptt_recording()
-            return False
-        return False
-
-    def _on_window_ptt_release(self, ctrl: Gtk.EventControllerLegacy, event: Optional[Gdk.Event]) -> bool:
-        if not self._ptt_active:
-            return False
-        ev = event if event is not None else ctrl.get_current_event()
-        if ev is None:
-            return False
-        if ev.get_event_type() in (
-            Gdk.EventType.TOUCH_END,
-            Gdk.EventType.TOUCH_CANCEL,
-            Gdk.EventType.BUTTON_RELEASE,
-        ):
-            self._stop_ptt_recording()
-        return False
-
-    def _start_ptt_recording(self) -> None:
-        if self._busy or self._ptt_active:
-            return
         if self.recorder.start():
             self._ptt_active = True
             self.ptt_btn.remove_css_class("ptt-btn")
@@ -748,9 +738,10 @@ class PineIDEWindow(Adw.ApplicationWindow):
             self._ptt_timer_id = GLib.timeout_add(150, self._update_ptt_timer)
         else:
             self.toast_overlay.add_toast(Adw.Toast(title="Microphone capture unavailable"))
+        return False
 
     def _update_ptt_timer(self) -> bool:
-        if not self._ptt_active or not self.recorder.is_recording:
+        if self._cleaned_up or not self._ptt_active or not self.recorder.is_recording:
             self._ptt_timer_id = None
             return False
         sec = self.recorder.elapsed_seconds()
@@ -760,10 +751,11 @@ class PineIDEWindow(Adw.ApplicationWindow):
         self.ptt_banner.set_label(f"● Recording voice… {sec:.1f}s (release or tap to stop)")
         return True
 
-    def _stop_ptt_recording(self) -> None:
-        if not self._ptt_active:
-            return
+    def _stop_ptt_recording(self) -> bool:
+        if not self._ptt_active or self._ptt_stopping:
+            return False
         self._ptt_active = False
+        self._ptt_stopping = True
         if self._ptt_timer_id is not None:
             try:
                 GLib.source_remove(self._ptt_timer_id)
@@ -774,20 +766,31 @@ class PineIDEWindow(Adw.ApplicationWindow):
         self.ptt_btn.add_css_class("ptt-btn")
         self.ptt_banner.set_visible(False)
 
-        captured = self.recorder.stop()
+        def _stop_worker() -> None:
+            captured = self.recorder.stop()
+            GLib.idle_add(self._finish_ptt_recording, captured)
+
+        threading.Thread(target=_stop_worker, daemon=True).start()
+        return False
+
+    def _finish_ptt_recording(self, captured: Optional[Tuple[bytes, float]]) -> bool:
+        self._ptt_stopping = False
+        if self._cleaned_up:
+            return False
         if not captured:
             self.toast_overlay.add_toast(Adw.Toast(title="Hold mic button while speaking"))
-            return
+            return False
         wav_bytes, dur = captured
         if not get_effective_api_key(self.config):
             self.toast_overlay.add_toast(Adw.Toast(title="Set Gemini API key in Settings first"))
             self.open_settings_dialog()
-            return
+            return False
 
         if self.config.get("voice_auto_send", True):
             self._send_multimodal_turn(audio_wav=wav_bytes, audio_duration=dur)
         else:
             self._transcribe_voice_to_entry(wav_bytes)
+        return False
 
     def _transcribe_voice_to_entry(self, wav_bytes: bytes) -> None:
         api_key = get_effective_api_key(self.config)
@@ -804,6 +807,8 @@ class PineIDEWindow(Adw.ApplicationWindow):
             GLib.idle_add(done, txt, err)
 
         def done(txt: str, err: Optional[str]) -> bool:
+            if self._cleaned_up:
+                return False
             self._set_busy(False)
             if err:
                 self.toast_overlay.add_toast(Adw.Toast(title=err))
@@ -815,9 +820,25 @@ class PineIDEWindow(Adw.ApplicationWindow):
         threading.Thread(target=work, daemon=True).start()
 
     def _on_send_text(self) -> None:
-        # Commit any active OSK IME preedit before reading prompt_entry.get_text()
-        self.send_btn.grab_focus()
-        GLib.idle_add(lambda: (self._send_multimodal_turn(audio_wav=None, audio_duration=0.0), False)[1])
+        if self._busy or self._send_pending or self._cleaned_up:
+            return
+        self._send_pending = True
+        # Flush/reset OSK IME context without focusing a button that will immediately be disabled
+        delegate = self.prompt_entry.get_delegate()
+        if delegate is not None and hasattr(delegate, "reset_im_context"):
+            try:
+                delegate.reset_im_context()
+            except Exception:
+                pass
+        self.set_focus(None)
+        GLib.idle_add(self._dispatch_text_turn)
+
+    def _dispatch_text_turn(self) -> bool:
+        self._send_pending = False
+        if self._cleaned_up:
+            return False
+        self._send_multimodal_turn(audio_wav=None, audio_duration=0.0)
+        return False
 
     def _set_busy(self, busy: bool, label: str = "Thinking…") -> None:
         self._busy = busy
@@ -825,6 +846,8 @@ class PineIDEWindow(Adw.ApplicationWindow):
         self.busy_label.set_text(label)
         if busy:
             self.busy_spinner.start()
+            if self.get_focus() in (self.send_btn, self.prompt_entry):
+                self.set_focus(None)
         else:
             self.busy_spinner.stop()
         self.send_btn.set_sensitive(not busy)
@@ -934,28 +957,37 @@ class PineIDEWindow(Adw.ApplicationWindow):
             GLib.idle_add(done, res, err)
 
         def done(res, err: Optional[str]) -> bool:
+            if self._cleaned_up:
+                return False
             self._set_busy(False)
             self._cancel_event = None
             if err:
                 self._append_chat_bubble("model", f"Error: {err}")
             elif res is not None:
                 self._append_chat_bubble("model", res.text, tool_logs=res.tool_logs)
-                self._refresh_files()
             return False
 
         threading.Thread(target=work, daemon=True).start()
 
     def _update_busy_step(self, step_txt: str) -> bool:
+        if self._cleaned_up:
+            return False
         if self._busy:
             self.busy_label.set_text(step_txt[:80])
         return False
 
     def _on_external_file_changed(self, path_str: str) -> bool:
+        if self._cleaned_up:
+            return False
         p = Path(path_str)
         if self._open_file is not None and self._open_file.resolve() == p.resolve() and not self._dirty:
             self._open_file_in_editor(p, switch_tab=False)
         self._refresh_files()
         return False
+
+    def _on_view_changed(self, *_args) -> None:
+        if not self._cleaned_up and self.view_stack.get_visible_child_name() == "files":
+            self._refresh_files()
 
     # ------------------------------------------------------------------
     # File Explorer & Code Editor

@@ -142,6 +142,7 @@ def apply_color_pipeline(
     is_rear_imx258: Optional[bool] = True,
     sensor: Optional[str] = None,
     document_mode: bool = False,
+    max_workers: Optional[int] = None,
 ) -> np.ndarray:
     """Apply linear WB, EV gain with soft-knee highlight compression, sensor CCM, and optional document crispness."""
     ccm = select_sensor_ccm(sensor=sensor, is_rear_imx258=is_rear_imx258) if color_calib else None
@@ -153,37 +154,47 @@ def apply_color_pipeline(
         return np.ascontiguousarray(rgb)
 
     out = np.ascontiguousarray(rgb)
-    if apply_ccm or has_wb or has_ev:
-        gains = np.array(get_wb_gains(wb_mode), dtype=np.float32)
-        if wb_mode == "auto" and ccm is IMX258_CCM:
-            gains = gains * IMX258_AUTO_WB_TRIM
-        if has_ev:
-            gains = gains * np.float32(2.0 ** (float(exposure_ev) * 0.5))
+    workers = 2 if max_workers is None else max(1, int(max_workers))
+    prev_cv_threads = cv2.getNumThreads()
+    try:
+        # Prevent nested OpenCV thread-pool contention alongside Python worker threads on battery.
+        cv2.setNumThreads(1)
+        if apply_ccm or has_wb or has_ev:
+            gains = np.array(get_wb_gains(wb_mode), dtype=np.float32)
+            if wb_mode == "auto" and ccm is IMX258_CCM:
+                gains = gains * IMX258_AUTO_WB_TRIM
+            if has_ev:
+                gains = gains * np.float32(2.0 ** (float(exposure_ev) * 0.5))
 
-        base_ccm = ccm if ccm is not None else np.eye(3, dtype=np.float32)
-        mat_eff = (base_ccm * gains[np.newaxis, :]).astype(np.float32)
-        apply_soft_knee = bool(has_ev and float(exposure_ev) > 0.0)
+            base_ccm = ccm if ccm is not None else np.eye(3, dtype=np.float32)
+            mat_eff = (base_ccm * gains[np.newaxis, :]).astype(np.float32)
+            apply_soft_knee = bool(has_ev and float(exposure_ev) > 0.0)
 
-        h = out.shape[0]
-        dst = np.empty_like(out)
-        if h * out.shape[1] >= 1_000_000:
-            ranges = [(y, min(h, y + _STRIP_HEIGHT)) for y in range(0, h, _STRIP_HEIGHT)]
-            with ThreadPoolExecutor(max_workers=4) as pool:
-                list(
-                    pool.map(
-                        lambda r: _process_strip(
-                            out, dst, r[0], r[1], gains, mat_eff, apply_soft_knee, ccm
-                        ),
-                        ranges,
+            h = out.shape[0]
+            dst = np.empty_like(out)
+            if workers > 1 and h * out.shape[1] >= 1_000_000:
+                ranges = [(y, min(h, y + _STRIP_HEIGHT)) for y in range(0, h, _STRIP_HEIGHT)]
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    list(
+                        pool.map(
+                            lambda r: _process_strip(
+                                out, dst, r[0], r[1], gains, mat_eff, apply_soft_knee, ccm
+                            ),
+                            ranges,
+                        )
                     )
-                )
-        else:
-            _process_strip(out, dst, 0, h, gains, mat_eff, apply_soft_knee, ccm)
-        out = dst
+            else:
+                for y in range(0, h, _STRIP_HEIGHT):
+                    _process_strip(
+                        out, dst, y, min(h, y + _STRIP_HEIGHT), gains, mat_eff, apply_soft_knee, ccm
+                    )
+            out = dst
 
-    if document_mode:
-        # Crisp edge enhancement for photographed text & documents
-        blur = cv2.GaussianBlur(out, (0, 0), 1.2)
-        out = cv2.addWeighted(out, 1.35, blur, -0.35, 0)
+        if document_mode:
+            # Crisp edge enhancement for photographed text & documents
+            blur = cv2.GaussianBlur(out, (0, 0), 1.2)
+            out = cv2.addWeighted(out, 1.35, blur, -0.35, 0)
+    finally:
+        cv2.setNumThreads(prev_cv_threads)
 
     return np.ascontiguousarray(out)

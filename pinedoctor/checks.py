@@ -1,0 +1,1097 @@
+"""Pure-Python system diagnostics, live telemetry, and fix/optimization checks for PinePhone Pro."""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Callable, List, Optional, Sequence, Tuple
+
+from .sudo_manager import SudoSession
+
+CommandRunner = Callable[[Sequence[str], float], Tuple[int, str, str]]
+
+
+def default_runner(cmd: Sequence[str], timeout: float = 4.0) -> Tuple[int, str, str]:
+    """Run a quick read-only probe command safely with timeout."""
+    try:
+        proc = subprocess.run(
+            list(cmd),
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        return proc.returncode, (proc.stdout or "").strip(), (proc.stderr or "").strip()
+    except subprocess.TimeoutExpired:
+        return 124, "", "timeout"
+    except Exception as exc:
+        return 1, "", str(exc)
+
+
+@dataclass
+class TelemetrySnapshot:
+    timestamp: str
+    kernel_release: str
+    uptime_str: str
+    load_1m: float
+    battery_status: str
+    battery_pct: int
+    battery_voltage_mv: int
+    battery_current_ma: int
+    battery_temp_c: float
+    battery_wear_pct: float
+    cpu_temp_c: float
+    gpu_temp_c: float
+    mem_used_mb: int
+    mem_total_mb: int
+    mem_avail_mb: int
+    swap_used_mb: int
+    swap_total_mb: int
+    root_used_pct: int
+    root_avail_gb: float
+    modem_state: str
+    modem_tech: str
+    modem_signal: int
+    modem_operator: str
+    modem_usb_control: str
+
+
+@dataclass
+class DiagnosticItem:
+    id: str
+    category: str          # battery | modem | thermal | memory | storage | services
+    title: str
+    status: str            # ok | info | warn | error
+    summary: str
+    details: str = ""
+    current_value: str = ""
+    recommended_value: str = ""
+    fix_available: bool = False
+    requires_root: bool = False
+    fix_label: str = ""
+    fix_command: str = ""
+    is_optimization: bool = False
+
+
+def compute_health_score(items: Sequence[DiagnosticItem]) -> int:
+    """Compute a 0-100 health & optimization score from diagnostic findings."""
+    score = 100
+    for it in items:
+        if it.status == "error":
+            score -= 20
+        elif it.status == "warn":
+            score -= 8
+        elif it.status == "info" and it.fix_available:
+            score -= 3
+    return max(0, min(100, score))
+
+
+def _read_text(path: Path, default: str = "") -> str:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return default
+
+
+def _read_int(path: Path, default: int = 0) -> int:
+    raw = _read_text(path, "")
+    try:
+        return int(raw)
+    except ValueError:
+        return default
+
+
+def _safe_exists(path: Path) -> Optional[bool]:
+    """Return True/False if path is stat-able, or None if permission is denied."""
+    try:
+        return path.exists()
+    except OSError:
+        return None
+
+
+def export_report_markdown(telemetry: TelemetrySnapshot, items: Sequence[DiagnosticItem]) -> str:
+    """Render a shareable Markdown system health and diagnostics report."""
+    score = compute_health_score(items)
+    lines = [
+        "# PinePhone Pro System Diagnostics Report",
+        "",
+        f"- **Generated:** {telemetry.timestamp}",
+        f"- **Health Score:** {score}/100",
+        f"- **Kernel:** `{telemetry.kernel_release}`",
+        f"- **Uptime / Load:** {telemetry.uptime_str} (1m load `{telemetry.load_1m:.2f}`)",
+        f"- **Battery:** {telemetry.battery_pct}% ({telemetry.battery_status}), "
+        f"{telemetry.battery_voltage_mv} mV, {telemetry.battery_current_ma:+d} mA, "
+        f"{telemetry.battery_temp_c:.1f} °C, wear {telemetry.battery_wear_pct:.0f}%",
+        f"- **Thermals:** CPU {telemetry.cpu_temp_c:.1f} °C, GPU {telemetry.gpu_temp_c:.1f} °C",
+        f"- **Memory / Swap:** {telemetry.mem_used_mb}/{telemetry.mem_total_mb} MiB RAM "
+        f"({telemetry.mem_avail_mb} MiB avail), {telemetry.swap_used_mb}/{telemetry.swap_total_mb} MiB swap",
+        f"- **Cellular:** {telemetry.modem_state} ({telemetry.modem_tech}, {telemetry.modem_signal}%, "
+        f"{telemetry.modem_operator}, USB `power/control={telemetry.modem_usb_control}`)",
+        "",
+        "## Checks & Optimizations",
+        "",
+    ]
+    for it in items:
+        badge = it.status.upper()
+        lines.append(f"### [{badge}] {it.title} (`{it.category}`)")
+        lines.append(f"- **Summary:** {it.summary}")
+        if it.current_value:
+            lines.append(f"- **Current:** {it.current_value}")
+        if it.recommended_value:
+            lines.append(f"- **Recommended:** {it.recommended_value}")
+        if it.details:
+            lines.append(f"- **Details:** {it.details}")
+        if it.fix_available and it.fix_command:
+            lines.append(f"- **Fix ({'sudo' if it.requires_root else 'user'}):** `{it.fix_command}`")
+        lines.append("")
+    return "\n".join(lines)
+
+
+class SystemDiagnostics:
+    """Runs non-destructive PinePhone Pro diagnostics and applies approved fixes."""
+
+    BLOAT_USER_SERVICES = (
+        "org.gnome.SettingsDaemon.Smartcard.service",
+        "org.gnome.SettingsDaemon.PrintNotifications.service",
+        "org.gnome.SettingsDaemon.Wacom.service",
+        "org.gnome.SettingsDaemon.Sharing.service",
+        "org.gnome.SettingsDaemon.Color.service",
+        "gvfs-afc-volume-monitor.service",
+        "gvfs-gphoto2-volume-monitor.service",
+        "gvfs-goa-volume-monitor.service",
+        "evolution-calendar-factory.service",
+        "evolution-source-registry.service",
+    )
+
+    def __init__(
+        self,
+        *,
+        sys_root: Path = Path("/sys"),
+        etc_root: Path = Path("/etc"),
+        proc_root: Path = Path("/proc"),
+        home_dir: Optional[Path] = None,
+        patches_dir: Optional[Path] = None,
+        runner: CommandRunner = default_runner,
+    ) -> None:
+        self.sys_root = sys_root
+        self.etc_root = etc_root
+        self.proc_root = proc_root
+        self.home_dir = home_dir or Path.home()
+        self.patches_dir = patches_dir or Path("/home/mobian/pinephonepro-apps/patches")
+        self.runner = runner
+
+    def _find_battery_dir(self) -> Optional[Path]:
+        psu_root = self.sys_root / "class" / "power_supply"
+        pref = psu_root / "rk818-battery"
+        if pref.is_dir():
+            return pref
+        if psu_root.is_dir():
+            for child in sorted(psu_root.iterdir()):
+                if _read_text(child / "type").lower() == "battery":
+                    return child
+        return None
+
+    def _find_eg25_usb_dirs(self) -> List[Path]:
+        usb_root = self.sys_root / "bus" / "usb" / "devices"
+        out: List[Path] = []
+        if not usb_root.is_dir():
+            return out
+        for dev in sorted(usb_root.iterdir()):
+            vid = _read_text(dev / "idVendor").lower()
+            pid = _read_text(dev / "idProduct").lower()
+            if vid == "2c7c" and pid == "0125":
+                out.append(dev)
+        return out
+
+    def _read_thermals(self) -> dict[str, float]:
+        temps: dict[str, float] = {}
+        th_root = self.sys_root / "class" / "thermal"
+        if not th_root.is_dir():
+            return temps
+        for zone in sorted(th_root.glob("thermal_zone*")):
+            ztype = _read_text(zone / "type")
+            milli = _read_int(zone / "temp", -1)
+            if ztype and milli >= 0:
+                temps[ztype] = milli / 1000.0
+        return temps
+
+    def _read_meminfo_mb(self) -> tuple[int, int, int, int, int]:
+        meminfo: dict[str, int] = {}
+        for line in _read_text(self.proc_root / "meminfo").splitlines():
+            parts = line.split(":")
+            if len(parts) == 2:
+                vals = parts[1].strip().split()
+                if vals and vals[0].isdigit():
+                    meminfo[parts[0]] = int(vals[0]) // 1024
+        tot = meminfo.get("MemTotal", 0)
+        avail = meminfo.get("MemAvailable", meminfo.get("MemFree", 0))
+        used = max(0, tot - avail)
+        st = meminfo.get("SwapTotal", 0)
+        sf = meminfo.get("SwapFree", 0)
+        su = max(0, st - sf)
+        return used, tot, avail, su, st
+
+    def _query_modem_quick(self) -> tuple[str, str, int, str, str]:
+        rc, out, _ = self.runner(["mmcli", "-m", "any"], 2.5)
+        if rc != 0 or not out:
+            return "stopped/missing", "--", 0, "--", "--"
+        state = "--"
+        tech = "--"
+        sig = 0
+        op = "--"
+        path = "--"
+        for line in out.splitlines():
+            if "path:" in line and "/Modem/" in line:
+                path = line.split("path:", 1)[1].strip().rsplit("/", 1)[-1]
+            elif "state:" in line and "power state" not in line and "packet service" not in line:
+                state = line.split("state:", 1)[1].strip()
+            elif "access tech:" in line:
+                tech = line.split("access tech:", 1)[1].strip()
+            elif "signal quality:" in line:
+                m = re.search(r"(\d+)\s*%", line)
+                if m:
+                    sig = int(m.group(1))
+            elif "operator name:" in line:
+                op = line.split("operator name:", 1)[1].strip()
+        return f"{state} (Modem/{path})" if path != "--" else state, tech, sig, op, path
+
+    def collect_telemetry(self) -> TelemetrySnapshot:
+        """Collect fast hardware, battery, thermal, memory, and cellular snapshot."""
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        rc_u, uname_out, _ = self.runner(["uname", "-r"], 2.0)
+        kernel = uname_out if rc_u == 0 and uname_out else os.uname().release
+
+        up_sec = 0.0
+        up_raw = _read_text(self.proc_root / "uptime").split()
+        if up_raw:
+            try:
+                up_sec = float(up_raw[0])
+            except ValueError:
+                up_sec = 0.0
+        hrs, rem = divmod(int(up_sec), 3600)
+        mins = rem // 60
+        uptime_str = f"{hrs}h {mins:02d}m" if hrs else f"{mins}m"
+
+        load_1m = 0.0
+        la = _read_text(self.proc_root / "loadavg").split()
+        if la:
+            try:
+                load_1m = float(la[0])
+            except ValueError:
+                pass
+
+        bdir = self._find_battery_dir()
+        b_status = _read_text(bdir / "status", "Unknown") if bdir else "Unavailable"
+        b_pct = _read_int(bdir / "capacity", 0) if bdir else 0
+        b_v_uv = _read_int(bdir / "voltage_now", 0) if bdir else 0
+        b_c_ua = _read_int(bdir / "current_now", 0) if bdir else 0
+        b_t_tenth = _read_int(bdir / "temp", 0) if bdir else 0
+        b_full = _read_int(bdir / "charge_full", 0) if bdir else 0
+        b_design = _read_int(bdir / "charge_full_design", 0) if bdir else 0
+        wear = (b_full * 100.0 / b_design) if (b_full > 0 and b_design > 0) else 100.0
+
+        therms = self._read_thermals()
+        cpu_temp = therms.get("cpu-thermal", 0.0)
+        gpu_temp = therms.get("gpu-thermal", 0.0)
+        bat_temp = (b_t_tenth / 10.0) if b_t_tenth else therms.get("rk818-battery", 0.0)
+
+        m_used, m_tot, m_avail, s_used, s_tot = self._read_meminfo_mb()
+        try:
+            du = shutil.disk_usage("/")
+            root_pct = int(round((du.used * 100.0) / max(1, du.total)))
+            root_avail_gb = du.free / (1024.0 ** 3)
+        except OSError:
+            root_pct, root_avail_gb = 0, 0.0
+
+        m_state, m_tech, m_sig, m_op, _ = self._query_modem_quick()
+        eg25_dirs = self._find_eg25_usb_dirs()
+        usb_ctrl = _read_text(eg25_dirs[0] / "power" / "control", "n/a") if eg25_dirs else "not attached"
+
+        return TelemetrySnapshot(
+            timestamp=now_str,
+            kernel_release=kernel,
+            uptime_str=uptime_str,
+            load_1m=load_1m,
+            battery_status=b_status,
+            battery_pct=b_pct,
+            battery_voltage_mv=b_v_uv // 1000 if b_v_uv > 10000 else b_v_uv,
+            battery_current_ma=b_c_ua // 1000 if abs(b_c_ua) > 10000 else b_c_ua,
+            battery_temp_c=bat_temp,
+            battery_wear_pct=wear,
+            cpu_temp_c=cpu_temp,
+            gpu_temp_c=gpu_temp,
+            mem_used_mb=m_used,
+            mem_total_mb=m_tot,
+            mem_avail_mb=m_avail,
+            swap_used_mb=s_used,
+            swap_total_mb=s_tot,
+            root_used_pct=root_pct,
+            root_avail_gb=root_avail_gb,
+            modem_state=m_state,
+            modem_tech=m_tech,
+            modem_signal=m_sig,
+            modem_operator=m_op,
+            modem_usb_control=usb_ctrl,
+        )
+
+    def run_all_diagnostics(self, telemetry: Optional[TelemetrySnapshot] = None) -> tuple[TelemetrySnapshot, List[DiagnosticItem]]:
+        """Execute all checks and return (telemetry, ordered list of diagnostic items)."""
+        snap = telemetry or self.collect_telemetry()
+        items: List[DiagnosticItem] = [
+            self._check_kernel_battery_patch(snap),
+            self._check_battery_health(snap),
+            self._check_deep_sleep_suspend(),
+            self._check_modem_status(snap),
+            self._check_modem_usb_power(),
+            self._check_mms_config(),
+            self._check_cpu_governor(),
+            self._check_thermal_policy(snap),
+            self._check_zram_vm(snap),
+            self._check_earlyoom(),
+            self._check_disk_space(snap),
+            self._check_journald_cap(),
+            self._check_user_bloat_daemons(),
+            self._check_system_idle_services(),
+            self._check_failed_services(),
+            self._check_crash_logs(),
+            self._check_camera_gps_permissions(),
+            self._check_heavy_processes(),
+        ]
+        order = {"error": 0, "warn": 1, "info": 2, "ok": 3}
+        items.sort(key=lambda x: (order.get(x.status, 9), x.category, x.title))
+        return snap, items
+
+    # ------------------------------------------------------------------
+    # Individual Checks
+    # ------------------------------------------------------------------
+    def _check_kernel_battery_patch(self, snap: TelemetrySnapshot) -> DiagnosticItem:
+        kernel = snap.kernel_release
+        rc, dpkg_out, _ = self.runner(["dpkg-query", "-W", "-f=${Package} ${Status}\n", "linux-image-*"], 2.5)
+        has_618 = "linux-image-6.18-rockchip" in dpkg_out
+        has_rk818_patch = (self.patches_dir / "rk818_battery.patch").exists()
+        has_dwc3_patch = (self.patches_dir / "dwc3_core.patch").exists()
+
+        if "6.18" in kernel:
+            notes = []
+            if has_rk818_patch:
+                notes.append("rk818_battery.patch (raw rsoc avoids premature 0% shutoffs; note: STATUS_FULL triggers early during CV taper)")
+            if has_dwc3_patch:
+                notes.append("dwc3_core.patch (allows USB DWC3 S3 deep sleep)")
+            return DiagnosticItem(
+                id="kernel_battery_patch",
+                category="battery",
+                title="Patched 6.18 Kernel & Battery Driver",
+                status="ok",
+                current_value=kernel,
+                recommended_value="6.18-rockchip (patched)",
+                summary="Running patched 6.18-rockchip kernel with RK818 SoC and DWC3 suspend fixes.",
+                details="; ".join(notes) or "Fallback kernel 6.12-rockchip remains available in U-Boot.",
+            )
+        if has_618:
+            cmd = (
+                "sed -i 's/^U_BOOT_DEFAULT=.*/U_BOOT_DEFAULT=\"l0\"/' /etc/u-boot-menu/conf.d/99-pinephonepro.conf "
+                "&& u-boot-update"
+            )
+            return DiagnosticItem(
+                id="kernel_battery_patch",
+                category="battery",
+                title="Patched 6.18 Kernel Not Booted",
+                status="warn",
+                current_value=kernel,
+                recommended_value="6.18-rockchip",
+                summary="6.18-rockchip battery/suspend kernel is installed, but phone booted older kernel.",
+                details="Without 6.18 patches, rk818 dsoc reports ~30% low and deep sleep can fail.",
+                fix_available=True,
+                requires_root=True,
+                fix_label="Set Default Kernel & Reboot Needed",
+                fix_command=cmd,
+                is_optimization=True,
+            )
+        return DiagnosticItem(
+            id="kernel_battery_patch",
+            category="battery",
+            title="Stock Kernel (No 6.18 Battery Patch)",
+            status="info",
+            current_value=kernel,
+            recommended_value="Patched 6.18-rockchip",
+            summary="Stock kernel active; patched 6.18-rockchip can recover ~30% stranded SoC + deep sleep.",
+            details=f"Patch sources archived in {self.patches_dir}.",
+        )
+
+    def _check_battery_health(self, snap: TelemetrySnapshot) -> DiagnosticItem:
+        mv = snap.battery_voltage_mv
+        st = snap.battery_status
+        wear = snap.battery_wear_pct
+        temp_c = snap.battery_temp_c
+        cur = f"{snap.battery_pct}% ({st}), {mv} mV, {snap.battery_current_ma:+d} mA, {temp_c:.1f}°C, {wear:.0f}% health"
+        if st == "Discharging" and 0 < mv < 3600:
+            return DiagnosticItem(
+                id="battery_health",
+                category="battery",
+                title="Low Battery Voltage Under Load",
+                status="warn",
+                current_value=cur,
+                recommended_value=">= 3650 mV on battery for flash/13MP camera",
+                summary="Battery voltage is low; high camera/flash or LTE TX bursts risk RK818 brownout.",
+                details="Connect charger before heavy camera/flash sessions or build tasks.",
+            )
+        if temp_c > 42.0 or wear < 75.0:
+            return DiagnosticItem(
+                id="battery_health",
+                category="battery",
+                title="Battery Thermal / Wear Advisory",
+                status="warn",
+                current_value=cur,
+                recommended_value="Temp < 42°C, Capacity > 75%",
+                summary="Elevated battery temperature or noticeable cell wear detected.",
+            )
+        return DiagnosticItem(
+            id="battery_health",
+            category="battery",
+            title="Battery Telemetry & Health",
+            status="ok",
+            current_value=cur,
+            recommended_value="Normal operating envelope",
+            summary="Battery voltage, current, temperature, and cell capacity look healthy.",
+        )
+
+    def _check_deep_sleep_suspend(self) -> DiagnosticItem:
+        mem_sleep = _read_text(self.sys_root / "power" / "mem_sleep", "unknown")
+        deep_active = "[deep]" in mem_sleep
+        rc, gs_out, _ = self.runner(["gsettings", "get", "sm.puri.phosh", "enable-suspend"], 2.0)
+        suspend_enabled = (rc == 0 and gs_out.strip().lower() == "true")
+
+        if not deep_active:
+            return DiagnosticItem(
+                id="deep_sleep_suspend",
+                category="battery",
+                title="Kernel Deep Sleep Not Active",
+                status="warn",
+                current_value=f"mem_sleep={mem_sleep}",
+                recommended_value="[deep]",
+                summary="System sleep uses s2idle instead of deep sleep, draining 200-400 mA in standby.",
+                fix_available=True,
+                requires_root=True,
+                fix_label="Enable Deep Sleep",
+                fix_command=f"echo deep > {self.sys_root}/power/mem_sleep",
+                is_optimization=True,
+            )
+        if rc == 0 and not suspend_enabled:
+            return DiagnosticItem(
+                id="deep_sleep_suspend",
+                category="battery",
+                title="Phosh Auto-Suspend Disabled",
+                status="info",
+                current_value="sm.puri.phosh enable-suspend=false, mem_sleep=[deep]",
+                recommended_value="enable-suspend=true on battery",
+                summary="Kernel deep sleep works, but Phosh auto-suspend is off (high standby drain).",
+                details="Enabling Phosh auto-suspend activates ~10-25 mA deep sleep when idle.",
+                fix_available=True,
+                requires_root=False,
+                fix_label="Enable Auto-Suspend",
+                fix_command="gsettings set sm.puri.phosh enable-suspend true",
+                is_optimization=True,
+            )
+        return DiagnosticItem(
+            id="deep_sleep_suspend",
+            category="battery",
+            title="Deep Sleep & Phosh Suspend",
+            status="ok",
+            current_value=f"mem_sleep={mem_sleep}, enable-suspend={gs_out or 'unknown'}",
+            recommended_value="[deep] + enable-suspend=true",
+            summary="Deep S3 sleep and Phosh suspend are properly configured.",
+        )
+
+    def _check_modem_status(self, snap: TelemetrySnapshot) -> DiagnosticItem:
+        rc_r, radio_out, _ = self.runner(["nmcli", "radio", "wwan"], 2.0)
+        wwan_on = rc_r == 0 and radio_out.strip().lower() == "enabled"
+        rc_eg, eg_out, _ = self.runner(["systemctl", "is-active", "eg25-manager"], 2.0)
+        rc_mm, mm_out, _ = self.runner(["systemctl", "is-active", "ModemManager"], 2.0)
+        eg_active = eg_out.strip() == "active"
+        mm_active = mm_out.strip() == "active"
+
+        if not wwan_on:
+            return DiagnosticItem(
+                id="modem_status",
+                category="modem",
+                title="Cellular WWAN Radio Disabled",
+                status="warn",
+                current_value="nmcli radio wwan: disabled",
+                recommended_value="enabled",
+                summary="Mobile data radio is turned off in NetworkManager.",
+                fix_available=True,
+                requires_root=False,
+                fix_label="Enable WWAN",
+                fix_command="nmcli radio wwan on",
+            )
+        if not eg_active or not mm_active or "stopped" in snap.modem_state or "missing" in snap.modem_state:
+            return DiagnosticItem(
+                id="modem_status",
+                category="modem",
+                title="4G Cellular Modem Stopped / Unreachable",
+                status="error",
+                current_value=f"modem={snap.modem_state}, eg25-manager={eg_out or 'down'}, ModemManager={mm_out or 'down'}",
+                recommended_value="connected / registered",
+                summary="Quectel EG25-G modem or telephony daemon stopped responding.",
+                fix_available=True,
+                requires_root=True,
+                fix_label="Recover Modem",
+                fix_command="nmcli radio wwan on; systemctl restart eg25-manager && sleep 4 && systemctl restart ModemManager",
+            )
+        if "Modem/0" not in snap.modem_state and "Modem/" in snap.modem_state:
+            return DiagnosticItem(
+                id="modem_status",
+                category="modem",
+                title="4G Modem Online (Post-Reset Re-enumeration)",
+                status="warn",
+                current_value=f"{snap.modem_state}, {snap.modem_tech} {snap.modem_signal}% ({snap.modem_operator})",
+                recommended_value="Stable Modem/0 without USB resets",
+                summary="Modem recovered after an earlier USB disconnect (Modem/0 -> new index).",
+                details="Apply the EG25 USB power/persist rule below to prevent future drops.",
+            )
+        return DiagnosticItem(
+            id="modem_status",
+            category="modem",
+            title="4G Cellular Modem & Registration",
+            status="ok",
+            current_value=f"{snap.modem_state}, {snap.modem_tech} {snap.modem_signal}% ({snap.modem_operator})",
+            recommended_value="registered / connected",
+            summary="EG25-G modem, eg25-manager, and ModemManager are healthy and registered.",
+        )
+
+    def _check_modem_usb_power(self) -> DiagnosticItem:
+        devs = self._find_eg25_usb_dirs()
+        rule_path = self.etc_root / "udev" / "rules.d" / "81-modem-eg25-ppp.rules"
+        dropin_path = self.etc_root / "systemd" / "system" / "eg25-manager.service.d" / "restart.conf"
+        ctrl = _read_text(devs[0] / "power" / "control", "n/a") if devs else "missing"
+        persist = _read_text(devs[0] / "power" / "persist", "n/a") if devs else "missing"
+        delay = _read_text(devs[0] / "power" / "autosuspend_delay_ms", "n/a") if devs else "missing"
+
+        fix_script = self.patches_dir / "fix-eg25-modem.sh"
+        fix_cmd = str(fix_script) if fix_script.exists() else (
+            'printf \'ACTION=="add|change|bind", SUBSYSTEM=="usb", ATTRS{idVendor}=="2c7c", ATTRS{idProduct}=="0125", '
+            'TEST=="power/control", ATTR{power/control}="on"\\n'
+            'ACTION=="add|change|bind", SUBSYSTEM=="usb", ATTRS{idVendor}=="2c7c", ATTRS{idProduct}=="0125", '
+            'TEST=="power/autosuspend_delay_ms", ATTR{power/autosuspend_delay_ms}="-1"\\n'
+            'ACTION=="add|change|bind", SUBSYSTEM=="usb", ATTRS{idVendor}=="2c7c", ATTRS{idProduct}=="0125", '
+            'TEST=="power/persist", ATTR{power/persist}="1"\\n\' > /etc/udev/rules.d/81-modem-eg25-ppp.rules '
+            '&& udevadm control --reload-rules'
+        )
+
+        if ctrl == "auto" or persist == "0" or not rule_path.exists() or not dropin_path.exists():
+            return DiagnosticItem(
+                id="modem_usb_power",
+                category="modem",
+                title="EG25 USB Autosuspend / Persist Misconfigured",
+                status="warn",
+                current_value=f"control={ctrl}, persist={persist}, delay={delay}ms, rule={'yes' if rule_path.exists() else 'no'}",
+                recommended_value="control=on, persist=1, autosuspend=-1 + 81-modem-eg25-ppp.rules",
+                summary="3-second USB autosuspend + persist=0 on stock firmware causes random 4G modem disconnects.",
+                details="Stock 80-modem-eg25.rules only applies control=on/persist=1 for community_fw serials.",
+                fix_available=True,
+                requires_root=True,
+                fix_label="Fix EG25 USB Rule",
+                fix_command=fix_cmd,
+            )
+        return DiagnosticItem(
+            id="modem_usb_power",
+            category="modem",
+            title="EG25 USB Power & Persist Hardening",
+            status="ok",
+            current_value=f"control={ctrl}, persist={persist}, rule=installed",
+            recommended_value="control=on, persist=1",
+            summary="EG25-G USB autosuspend is disabled and USB persist is enabled.",
+        )
+
+    def _check_mms_config(self) -> DiagnosticItem:
+        mms_cfg = self.home_dir / ".mms" / "modemmanager" / "mms"
+        rc_m, mms_st, _ = self.runner(["systemctl", "--user", "is-active", "mmsd-tng"], 2.0)
+        active = mms_st.strip() == "active"
+        text = _read_text(mms_cfg)
+        invalid = ("mms.invalid" in text) or ("apn.invalid" in text) or not text
+
+        if invalid or not active:
+            cmd = (
+                "systemctl --user stop mmsd-tng; "
+                f"python3 -c 'from pathlib import Path; p=Path(\"{mms_cfg}\"); "
+                "t=p.read_text() if p.exists() else \"\"; "
+                "t=t.replace(\"http://mms.invalid\",\"http://mms.um.three.co.uk:10021/mmsc\")"
+                ".replace(\"apn.invalid\",\"3internet\")"
+                ".replace(\"CarrierMMSProxy=NULL\",\"CarrierMMSProxy=mms.three.co.uk:8799\"); "
+                "p.write_text(t)'; "
+                "systemctl --user start mmsd-tng"
+            )
+            return DiagnosticItem(
+                id="mms_config",
+                category="modem",
+                title="MMS Daemon (mmsd-tng) Unconfigured",
+                status="warn",
+                current_value=f"mmsd-tng={mms_st or 'inactive'}, placeholder={'yes' if invalid else 'no'}",
+                recommended_value="Valid CarrierMMSC + matching MMS_APN",
+                summary="Placeholder MMS config causes Bearer Handler errors in chatty/mmsdtng.",
+                fix_available=True,
+                requires_root=False,
+                fix_label="Configure MMS",
+                fix_command=cmd,
+            )
+        return DiagnosticItem(
+            id="mms_config",
+            category="modem",
+            title="MMS Configuration & mmsd-tng",
+            status="ok",
+            current_value="mmsd-tng=active, valid MMSC/APN",
+            recommended_value="active + matching APN",
+            summary="MMS daemon is active with a valid carrier MMSC and APN.",
+        )
+
+    def _check_cpu_governor(self) -> DiagnosticItem:
+        cpu_base = self.sys_root / "devices" / "system" / "cpu" / "cpufreq"
+        g0 = _read_text(cpu_base / "policy0" / "scaling_governor", "unknown")
+        g4 = _read_text(cpu_base / "policy4" / "scaling_governor", "unknown")
+        rl0 = _read_text(cpu_base / "policy0" / "schedutil" / "rate_limit_us", "?")
+        conf = self.etc_root / "tmpfiles.d" / "cpufreq-schedutil.conf"
+        if g0 != "schedutil" or g4 != "schedutil" or not conf.exists():
+            cmd = (
+                "printf 'w /sys/devices/system/cpu/cpufreq/policy0/scaling_governor - - - - schedutil\\n"
+                "w /sys/devices/system/cpu/cpufreq/policy4/scaling_governor - - - - schedutil\\n"
+                "w /sys/devices/system/cpu/cpufreq/policy0/schedutil/rate_limit_us - - - - 2000\\n"
+                "w /sys/devices/system/cpu/cpufreq/policy4/schedutil/rate_limit_us - - - - 2000\\n' "
+                "> /etc/tmpfiles.d/cpufreq-schedutil.conf && systemd-tmpfiles --create /etc/tmpfiles.d/cpufreq-schedutil.conf"
+            )
+            return DiagnosticItem(
+                id="cpu_governor",
+                category="thermal",
+                title="CPU Governor & Rate Limit Optimization",
+                status="info",
+                current_value=f"policy0={g0} ({rl0}us), policy4={g4}, tmpfiles={'yes' if conf.exists() else 'no'}",
+                recommended_value="schedutil (2000us) persisted via tmpfiles.d",
+                summary="Persisting schedutil with 2000us rate limit curbs wakeup frequency spikes.",
+                fix_available=True,
+                requires_root=True,
+                fix_label="Tune CPU Governor",
+                fix_command=cmd,
+                is_optimization=True,
+            )
+        return DiagnosticItem(
+            id="cpu_governor",
+            category="thermal",
+            title="CPU Frequency Governor (big.LITTLE)",
+            status="ok",
+            current_value=f"policy0={g0} ({rl0}us), policy4={g4}",
+            recommended_value="schedutil",
+            summary="Both CPU clusters use schedutil with persisted 2000us rate limiting.",
+        )
+
+    def _check_thermal_policy(self, snap: TelemetrySnapshot) -> DiagnosticItem:
+        th_root = self.sys_root / "class" / "thermal"
+        policies = [_read_text(th_root / f"thermal_zone{i}" / "policy", "?") for i in (0, 1, 2)]
+        conf = self.etc_root / "tmpfiles.d" / "pinephonepro-thermal-vm.conf"
+        max_t = max(snap.cpu_temp_c, snap.gpu_temp_c)
+
+        if max_t >= 82.0:
+            return DiagnosticItem(
+                id="thermal_policy",
+                category="thermal",
+                title="High SoC Temperature Alert",
+                status="error",
+                current_value=f"CPU {snap.cpu_temp_c:.1f}°C, GPU {snap.gpu_temp_c:.1f}°C, policies={policies}",
+                recommended_value="< 75°C, policy=power_allocator",
+                summary="SoC is running dangerously hot; heavy loads will throttle or risk brownouts.",
+            )
+        if max_t >= 70.0 or any(p not in ("power_allocator", "?") for p in policies) or not conf.exists():
+            cmd = (
+                "printf 'w /sys/class/thermal/thermal_zone0/policy - - - - power_allocator\\n"
+                "w /sys/class/thermal/thermal_zone1/policy - - - - power_allocator\\n"
+                "w /sys/class/thermal/thermal_zone2/policy - - - - power_allocator\\n"
+                "w /sys/kernel/mm/lru_gen/min_ttl_ms - - - - 1000\\n' "
+                "> /etc/tmpfiles.d/pinephonepro-thermal-vm.conf && systemd-tmpfiles --create /etc/tmpfiles.d/pinephonepro-thermal-vm.conf"
+            )
+            return DiagnosticItem(
+                id="thermal_policy",
+                category="thermal",
+                title="Thermal Governor Optimization",
+                status="warn" if max_t >= 70.0 else "info",
+                current_value=f"CPU {snap.cpu_temp_c:.1f}°C, policies={','.join(policies)}, conf={'yes' if conf.exists() else 'no'}",
+                recommended_value="power_allocator + MGLRU min_ttl_ms=1000",
+                summary="power_allocator gives smoother RK3399 throttling than step_wise.",
+                fix_available=True,
+                requires_root=True,
+                fix_label="Apply Thermal Policy",
+                fix_command=cmd,
+                is_optimization=True,
+            )
+        return DiagnosticItem(
+            id="thermal_policy",
+            category="thermal",
+            title="SoC Thermals & Governor",
+            status="ok",
+            current_value=f"CPU {snap.cpu_temp_c:.1f}°C, GPU {snap.gpu_temp_c:.1f}°C (power_allocator)",
+            recommended_value="< 70°C, power_allocator",
+            summary="SoC temperatures and power_allocator thermal governors are optimal.",
+        )
+
+    def _check_zram_vm(self, snap: TelemetrySnapshot) -> DiagnosticItem:
+        swaps = _read_text(self.proc_root / "swaps")
+        has_zram = "zram0" in swaps
+        swappiness = _read_text(self.proc_root / "sys" / "vm" / "swappiness", "?")
+        vfs_cp = _read_text(self.proc_root / "sys" / "vm" / "vfs_cache_pressure", "?")
+        mglru = _read_text(self.sys_root / "kernel" / "mm" / "lru_gen" / "min_ttl_ms", "n/a")
+        sysctl_conf = self.etc_root / "sysctl.d" / "99-pinephonepro-zram.conf"
+
+        if not has_zram or swappiness != "100" or vfs_cp != "50" or not sysctl_conf.exists():
+            cmd = (
+                "printf 'vm.page-cluster = 0\\nvm.swappiness = 100\\n"
+                "vm.dirty_background_ratio = 5\\nvm.dirty_ratio = 10\\n"
+                "vm.vfs_cache_pressure = 50\\nkernel.printk = 3 4 1 3\\n' "
+                "> /etc/sysctl.d/99-pinephonepro-zram.conf && sysctl --system"
+            )
+            return DiagnosticItem(
+                id="zram_vm",
+                category="memory",
+                title="ZRAM & VM Memory Optimization",
+                status="warn" if not has_zram else "info",
+                current_value=f"zram={'yes' if has_zram else 'no'}, swappiness={swappiness}, vfs_cache_pressure={vfs_cp}, mglru={mglru}",
+                recommended_value="zram0 active, swappiness=100, vfs_cache_pressure=50",
+                summary="Tune ZRAM/VM sysctls to avoid 4 GB RAM pressure stalls and eMMC dirty-write freezes.",
+                fix_available=True,
+                requires_root=True,
+                fix_label="Apply VM Tuning",
+                fix_command=cmd,
+                is_optimization=True,
+            )
+        return DiagnosticItem(
+            id="zram_vm",
+            category="memory",
+            title="ZRAM Swap & VM Tuning",
+            status="ok",
+            current_value=f"zram0 ({snap.swap_total_mb} MiB), swappiness={swappiness}, vfs_cache={vfs_cp}, mglru={mglru}ms",
+            recommended_value="zram0 + tuned VM sysctls",
+            summary="Compressed ZRAM swap and low-stall VM parameters are active.",
+        )
+
+    def _check_earlyoom(self) -> DiagnosticItem:
+        rc, out, _ = self.runner(["systemctl", "is-active", "earlyoom"], 2.0)
+        active = out.strip() == "active"
+        conf = _read_text(self.etc_root / "default" / "earlyoom")
+        protects_core = ("phosh" in conf) and ("ModemManager" in conf)
+        if not active or not protects_core:
+            cmd = (
+                "apt-get install -y earlyoom && "
+                "printf 'EARLYOOM_ARGS=\"-m 5 -s 10 -r 60 --avoid \\x27(^|/)(phosh|phoc|pipewire|wireplumber|dbus-daemon|systemd|ModemManager|eg25-manager|sshd)$\\x27\"\\n' "
+                "> /etc/default/earlyoom && systemctl enable --now earlyoom"
+            )
+            return DiagnosticItem(
+                id="earlyoom_guard",
+                category="memory",
+                title="EarlyOOM Crash Guard",
+                status="warn" if not active else "info",
+                current_value=f"earlyoom={out or 'inactive'}, protects_phosh_modem={protects_core}",
+                recommended_value="active + protecting phosh/phoc/ModemManager/eg25-manager",
+                summary="EarlyOOM prevents 4 GB out-of-memory lockups while keeping cellular/shell alive.",
+                fix_available=True,
+                requires_root=True,
+                fix_label="Configure EarlyOOM",
+                fix_command=cmd,
+                is_optimization=True,
+            )
+        return DiagnosticItem(
+            id="earlyoom_guard",
+            category="memory",
+            title="EarlyOOM Memory Guard",
+            status="ok",
+            current_value="active (protects phosh, phoc, ModemManager, eg25-manager)",
+            recommended_value="active",
+            summary="EarlyOOM is guarding system responsiveness without killing telephony/shell.",
+        )
+
+    def _check_disk_space(self, snap: TelemetrySnapshot) -> DiagnosticItem:
+        pct = snap.root_used_pct
+        if pct >= 92:
+            st = "error"
+            msg = "Root filesystem is critically full; upgrades, logs, and camera saves may fail."
+        elif pct >= 80:
+            st = "warn"
+            msg = "Root filesystem is over 80% full; consider clearing caches or old media."
+        else:
+            st = "ok"
+            msg = "Plenty of free eMMC storage available."
+        return DiagnosticItem(
+            id="disk_space",
+            category="storage",
+            title="Root Storage Capacity",
+            status=st,
+            current_value=f"{pct}% used ({snap.root_avail_gb:.1f} GiB free)",
+            recommended_value="< 80% used",
+            summary=msg,
+        )
+
+    def _check_journald_cap(self) -> DiagnosticItem:
+        conf = self.etc_root / "systemd" / "journald.conf.d" / "50-size.conf"
+        text = _read_text(conf)
+        if not conf.exists() or "SystemMaxUse=" not in text:
+            cmd = (
+                "mkdir -p /etc/systemd/journald.conf.d && "
+                "printf '[Journal]\\nSystemMaxUse=100M\\nRuntimeMaxUse=32M\\n' "
+                "> /etc/systemd/journald.conf.d/50-size.conf && "
+                "systemctl restart systemd-journald && journalctl --vacuum-size=100M"
+            )
+            return DiagnosticItem(
+                id="journald_cap",
+                category="storage",
+                title="Systemd Journal Size Cap",
+                status="info",
+                current_value="uncapped (no 50-size.conf)",
+                recommended_value="SystemMaxUse=100M",
+                summary="Capping journal logs reduces eMMC wear and prevents multi-GB log growth.",
+                fix_available=True,
+                requires_root=True,
+                fix_label="Cap Journal (100M)",
+                fix_command=cmd,
+                is_optimization=True,
+            )
+        return DiagnosticItem(
+            id="journald_cap",
+            category="storage",
+            title="Systemd Journal Size Cap",
+            status="ok",
+            current_value="50-size.conf present",
+            recommended_value="SystemMaxUse=100M",
+            summary="Systemd journal size is capped to protect eMMC storage.",
+        )
+
+    def _check_user_bloat_daemons(self) -> DiagnosticItem:
+        unmasked: List[str] = []
+        for unit in self.BLOAT_USER_SERVICES:
+            rc, out, _ = self.runner(["systemctl", "--user", "is-enabled", unit], 1.5)
+            state = out.strip()
+            if rc == 0 and state not in ("masked", "not-found", ""):
+                unmasked.append(unit)
+        autostart = self.home_dir / ".config" / "autostart" / "org.gnome.Software.desktop"
+        sw_hidden = "Hidden=true" in _read_text(autostart)
+        if unmasked or not sw_hidden:
+            units_str = " ".join(self.BLOAT_USER_SERVICES)
+            cmd = (
+                f"mkdir -p {self.home_dir}/.config/autostart && "
+                f"printf '[Desktop Entry]\\nType=Application\\nName=Software\\nHidden=true\\n' > {autostart} && "
+                f"for u in {units_str}; do systemctl --user stop \"$u\" 2>/dev/null || true; systemctl --user mask \"$u\"; done"
+            )
+            return DiagnosticItem(
+                id="user_bloat_daemons",
+                category="storage",
+                title="Unused Desktop Session Daemons",
+                status="info",
+                current_value=f"{len(unmasked)} active/unmasked, gnome-software hidden={sw_hidden}",
+                recommended_value="Masked (keeps evolution-addressbook-factory for Calls)",
+                summary="Masking unused smartcard/wacom/print/calendar daemons frees RAM & wakeups.",
+                details=f"Remaining: {', '.join(unmasked[:4])}" if unmasked else "Hide GNOME Software autostart.",
+                fix_available=True,
+                requires_root=False,
+                fix_label="Mask Unused Daemons",
+                fix_command=cmd,
+                is_optimization=True,
+            )
+        return DiagnosticItem(
+            id="user_bloat_daemons",
+            category="storage",
+            title="Session Daemon Trim",
+            status="ok",
+            current_value="Unused desktop daemons masked",
+            recommended_value="Masked",
+            summary="Unused GNOME/GVFS session background services are trimmed.",
+        )
+
+    def _check_system_idle_services(self) -> DiagnosticItem:
+        slow: List[str] = []
+        for svc in ("NetworkManager-wait-online.service", "fwupd.service", "docker.service"):
+            rc, out, _ = self.runner(["systemctl", "is-enabled", svc], 1.5)
+            if out.strip() == "enabled":
+                slow.append(svc)
+        if slow:
+            return DiagnosticItem(
+                id="system_idle_services",
+                category="storage",
+                title="Slow Boot / Heavy Idle Services Enabled",
+                status="info",
+                current_value=", ".join(slow),
+                recommended_value="disabled/masked (docker socket-activated only)",
+                summary="Disabling wait-online/fwupd/eager-docker saves ~100+ MiB RAM and faster boot.",
+                fix_available=True,
+                requires_root=True,
+                fix_label="Disable Heavy Idle Units",
+                fix_command=(
+                    "systemctl disable --now NetworkManager-wait-online.service 2>/dev/null || true; "
+                    "systemctl disable --now fwupd-refresh.timer fwupd.service 2>/dev/null || true; "
+                    "systemctl mask fwupd.service fwupd-refresh.service 2>/dev/null || true; "
+                    "if systemctl list-unit-files docker.socket >/dev/null 2>&1; then "
+                    "systemctl disable --now docker.service containerd.service 2>/dev/null || true; "
+                    "systemctl enable --now docker.socket 2>/dev/null || true; fi"
+                ),
+                is_optimization=True,
+            )
+        return DiagnosticItem(
+            id="system_idle_services",
+            category="storage",
+            title="System Boot & Idle Services",
+            status="ok",
+            current_value="wait-online / fwupd / docker.service disabled",
+            recommended_value="optimized",
+            summary="Heavy idle services and boot blockers are disabled or socket-activated.",
+        )
+
+    def _check_failed_services(self) -> DiagnosticItem:
+        rc_s, sys_failed, _ = self.runner(["systemctl", "--failed", "--no-legend", "--plain"], 2.0)
+        rc_u, usr_failed, _ = self.runner(["systemctl", "--user", "--failed", "--no-legend", "--plain"], 2.0)
+        sys_units = [ln.split()[0] for ln in sys_failed.splitlines() if ln.strip()] if rc_s == 0 else []
+        usr_units = [ln.split()[0] for ln in usr_failed.splitlines() if ln.strip()] if rc_u == 0 else []
+        if sys_units or usr_units:
+            need_root = bool(sys_units)
+            cmd = (
+                f"systemctl reset-failed {' '.join(sys_units)}" if need_root
+                else f"systemctl --user reset-failed {' '.join(usr_units)}"
+            )
+            return DiagnosticItem(
+                id="failed_services",
+                category="services",
+                title="Failed Systemd Units Detected",
+                status="warn",
+                current_value=f"system={sys_units or 'none'}, user={usr_units or 'none'}",
+                recommended_value="0 failed units",
+                summary="One or more systemd services entered a failed state.",
+                fix_available=True,
+                requires_root=need_root,
+                fix_label="Reset Failed Units",
+                fix_command=cmd,
+            )
+        return DiagnosticItem(
+            id="failed_services",
+            category="services",
+            title="Systemd Service Health",
+            status="ok",
+            current_value="0 failed system/user units",
+            recommended_value="0 failed",
+            summary="No failed system or user services.",
+        )
+
+    def _check_crash_logs(self) -> DiagnosticItem:
+        cache_base = Path(os.environ.get("XDG_CACHE_HOME", str(self.home_dir / ".cache")))
+        found: List[Path] = []
+        for app_dir in ("pinecamera", "pineide", "pinedoctor"):
+            log_p = cache_base / app_dir / "crash.log"
+            if log_p.exists() and log_p.stat().st_size > 120:
+                txt = _read_text(log_p)
+                if any(tok in txt for tok in ("Traceback", "Fatal Python error", "Segmentation fault", "Aborted")):
+                    found.append(log_p)
+        if found:
+            files_arg = " ".join(f'"{p}"' for p in found)
+            return DiagnosticItem(
+                id="app_crash_logs",
+                category="services",
+                title="Recorded App Crash Traces Found",
+                status="warn",
+                current_value=", ".join(str(p.parent.name) for p in found),
+                recommended_value="0 unhandled crash logs",
+                summary="Native signal or traceback logs recorded in ~/.cache/*/crash.log.",
+                details=f"Inspect or archive: {', '.join(str(p) for p in found)}",
+                fix_available=True,
+                requires_root=False,
+                fix_label="Archive & Clear Logs",
+                fix_command=f"for f in {files_arg}; do mv \"$f\" \"$f.old\"; done",
+            )
+        return DiagnosticItem(
+            id="app_crash_logs",
+            category="services",
+            title="App Crash Logs",
+            status="ok",
+            current_value="No unhandled crash logs",
+            recommended_value="Clean",
+            summary="No recent unhandled app crash traces recorded in ~/.cache/*/crash.log.",
+        )
+
+    def _check_camera_gps_permissions(self) -> DiagnosticItem:
+        cam_conf = self.etc_root / "geoclue" / "conf.d" / "pinecamera.conf"
+        nav_conf = self.etc_root / "geoclue" / "conf.d" / "pinenav.conf"
+        gps_rule = self.etc_root / "polkit-1" / "rules.d" / "50-pinenav-gps.rules"
+        rc_pw, pw_out, _ = self.runner(["pw-dump"], 2.5)
+        has_cams = rc_pw == 0 and ("Video/Source" in pw_out)
+        missing = []
+        if _safe_exists(cam_conf) is False:
+            missing.append("pinecamera GeoClue conf")
+        if _safe_exists(nav_conf) is False:
+            missing.append("pinenav GeoClue conf")
+        if not has_cams:
+            missing.append("PipeWire Video/Source cameras")
+        if missing:
+            return DiagnosticItem(
+                id="camera_gps_permissions",
+                category="services",
+                title="Camera / GPS Permissions Check",
+                status="warn" if not has_cams else "info",
+                current_value=", ".join(missing),
+                recommended_value="PipeWire cameras + GeoClue confs",
+                summary=f"Attention needed: {', '.join(missing)}.",
+                details="Run /home/mobian/pinephonepro-apps/install.sh if permissions/confs are missing.",
+            )
+        gps_rule_state = _safe_exists(gps_rule)
+        polkit_note = "checked" if gps_rule_state is True else ("protected" if gps_rule_state is None else "missing")
+        return DiagnosticItem(
+            id="camera_gps_permissions",
+            category="services",
+            title="Camera & Hardware GPS Access",
+            status="ok",
+            current_value=f"PipeWire cameras active; GeoClue OK (polkit {polkit_note})",
+            recommended_value="PipeWire + GeoClue configured",
+            summary="PipeWire camera sources and GeoClue configurations are in place.",
+        )
+
+    def _check_heavy_processes(self) -> DiagnosticItem:
+        heavy: List[str] = []
+        for statm in self.proc_root.glob("[0-9]*/statm"):
+            pid_str = statm.parent.name
+            if pid_str == str(os.getpid()):
+                continue
+            parts = _read_text(statm).split()
+            if len(parts) < 2:
+                continue
+            try:
+                rss_mb = (int(parts[1]) * 4096) // (1024 * 1024)
+            except ValueError:
+                continue
+            if rss_mb >= 450:
+                comm = _read_text(statm.parent / "comm", "proc")
+                heavy.append(f"{comm}({rss_mb}MiB)")
+        if heavy:
+            return DiagnosticItem(
+                id="heavy_processes",
+                category="memory",
+                title="High-Memory Background Processes",
+                status="warn",
+                current_value=", ".join(heavy[:4]),
+                recommended_value="< 450 MiB per app on 4 GB phone",
+                summary="Large RSS process(es) active; monitor RAM pressure to avoid OOM/battery drain.",
+            )
+        return DiagnosticItem(
+            id="heavy_processes",
+            category="memory",
+            title="Process Memory Footprint",
+            status="ok",
+            current_value="No process >= 450 MiB RSS",
+            recommended_value="< 450 MiB",
+            summary="Running user/system processes are within normal memory bounds.",
+        )
+
+    # ------------------------------------------------------------------
+    # Fix Executor
+    # ------------------------------------------------------------------
+    def apply_fix(self, item: DiagnosticItem, sudo: SudoSession) -> Tuple[bool, str]:
+        """Execute a single diagnostic item's fix safely in user space or via SudoSession."""
+        if not item.fix_available or not item.fix_command:
+            return False, "No automated fix available for this item."
+        rc, out = sudo.run_command(item.fix_command, use_sudo=item.requires_root, timeout=90.0)
+        if rc == 0:
+            return True, out or f"Applied fix for {item.title}."
+        return False, out or f"Fix failed with exit code {rc}."

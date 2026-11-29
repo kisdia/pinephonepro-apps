@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=PineDoctor
+Comment=PinePhone Pro Diagnostics, System Warnings & Optimizations
+Exec=/home/mobian/.local/bin/pinedoctor
+Icon=org.pinephone.PineDoctor
+Terminal=false
+Categories=System;Utility;
+Keywords=Diagnostics;Health;Battery;Modem;Optimization;Kernel;Thermal;
+StartupNotify=true
+StartupWMClass=org.pinephone.PineDoctor
+X-Purism-FormFactor=Workstation;Mobile;

@@ -617,6 +617,93 @@ class RearCameraController:
         return ok_exp
 
 
+class BatteryPowerMonitor:
+    """Sysfs battery state monitor with short TTL caching for power-aware capture."""
+
+    LOW_VOLTAGE_MV = 3650
+    LOW_CAPACITY_PCT = 25
+
+    def __init__(self, power_supply_dir: str = "/sys/class/power_supply", cache_ttl: float = 5.0) -> None:
+        self.power_supply_dir = power_supply_dir
+        self.cache_ttl = float(cache_ttl)
+        self._lock = threading.Lock()
+        self._cached_at: float = 0.0
+        self._cached_state: tuple[str, int, int] = ("Unknown", 100, 0)
+
+    def _find_battery_dir(self) -> Optional[str]:
+        preferred = os.path.join(self.power_supply_dir, "rk818-battery")
+        if os.path.isdir(preferred):
+            return preferred
+        try:
+            for name in sorted(os.listdir(self.power_supply_dir)):
+                p = os.path.join(self.power_supply_dir, name)
+                if not os.path.isdir(p):
+                    continue
+                type_path = os.path.join(p, "type")
+                try:
+                    with open(type_path, "r", encoding="utf-8") as fh:
+                        if fh.read().strip().lower() == "battery":
+                            return p
+                except OSError:
+                    continue
+        except OSError:
+            pass
+        return None
+
+    @staticmethod
+    def _read_str(path: str, default: str = "") -> str:
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                return fh.read().strip()
+        except OSError:
+            return default
+
+    def read_state(self, force: bool = False) -> tuple[str, int, int]:
+        """Return (status, capacity_pct, voltage_mv) from battery sysfs."""
+        now = time.monotonic()
+        with self._lock:
+            if not force and (now - self._cached_at) < self.cache_ttl and self._cached_at > 0.0:
+                return self._cached_state
+            bdir = self._find_battery_dir()
+            if not bdir:
+                state = ("Unknown", 100, 0)
+            else:
+                status = self._read_str(os.path.join(bdir, "status"), "Unknown")
+                try:
+                    cap = int(self._read_str(os.path.join(bdir, "capacity"), "100"))
+                except ValueError:
+                    cap = 100
+                try:
+                    v_raw = int(self._read_str(os.path.join(bdir, "voltage_now"), "0"))
+                    v_mv = v_raw // 1000 if v_raw > 10000 else v_raw
+                except ValueError:
+                    v_mv = 0
+                state = (status, cap, v_mv)
+            self._cached_state = state
+            self._cached_at = now
+            return state
+
+    def is_on_battery(self) -> bool:
+        status, _cap, _mv = self.read_state()
+        return status == "Discharging"
+
+    def is_low_power_battery(self) -> bool:
+        status, cap, v_mv = self.read_state()
+        if status != "Discharging":
+            return False
+        if v_mv > 0 and v_mv < self.LOW_VOLTAGE_MV:
+            return True
+        if 0 <= cap <= self.LOW_CAPACITY_PCT:
+            return True
+        return False
+
+    def recommended_worker_threads(self) -> int:
+        return 1 if self.is_on_battery() else 2
+
+    def recommended_preview_fps(self) -> int:
+        return 15 if self.is_on_battery() else 20
+
+
 class FlashController:
     """Safe controller for the PinePhone Pro white:flash LED."""
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import copy
 import os
 import threading
 import time
@@ -286,8 +287,10 @@ class GeminiSession:
             raise ValueError("Nothing to send.")
 
         with self._lock:
-            contents = list(self.history[-16:])
-            contents.append({"role": "user", "parts": user_parts})
+            contents = copy.deepcopy(self.history[-16:])
+            while contents and contents[0].get("role") != "user":
+                contents.pop(0)
+            contents.append({"role": "user", "parts": copy.deepcopy(user_parts)})
 
         tool_logs: List[str] = []
         final_texts: List[str] = []
@@ -349,10 +352,12 @@ class GeminiSession:
         archived_user_parts = []
         for p in user_parts:
             if "text" in p:
-                archived_user_parts.append(p)
+                archived_user_parts.append({"text": str(p["text"])})
             elif "inline_data" in p:
                 mime = p["inline_data"].get("mime_type", "media")
                 archived_user_parts.append({"text": f"[Attached {mime}]"})
+        if not archived_user_parts:
+            archived_user_parts.append({"text": "(Attached media)"})
 
         reply_text = "\n\n".join(final_texts).strip() or "(Done.)"
         with self._lock:
@@ -360,6 +365,8 @@ class GeminiSession:
             self.history.append({"role": "model", "parts": [{"text": reply_text}]})
             if len(self.history) > 20:
                 self.history = self.history[-20:]
+                while self.history and self.history[0].get("role") != "user":
+                    self.history.pop(0)
 
         return AgentResult(text=reply_text, tool_logs=tool_logs)
 

@@ -2,6 +2,25 @@
 
 Native, mobile-first GTK4 + Libadwaita applications tailored for the **PinePhone Pro** running Debian / Mobian / Armbian on Phosh (Wayland).
 
+## Screenshots
+
+<table>
+  <tr>
+    <td align="center"><img src="screenshots/home-screen.png" alt="Phosh Home Screen" width="210" /><br /><sub><b>Phosh Home Screen</b></sub></td>
+    <td align="center"><img src="screenshots/pinecamera-viewfinder.png" alt="PineCamera Viewfinder" width="210" /><br /><sub><b>PineCamera Viewfinder</b></sub></td>
+    <td align="center"><img src="screenshots/pinecamera-pro-controls.png" alt="PineCamera Pro & 13MP" width="210" /><br /><sub><b>PineCamera Pro &amp; 13MP</b></sub></td>
+    <td align="center"><img src="screenshots/pinenav.png" alt="PineNav OSM Routing" width="210" /><br /><sub><b>PineNav OSM Routing</b></sub></td>
+  </tr>
+</table>
+
+<table>
+  <tr>
+    <td align="center"><img src="screenshots/pinetube-browse.png" alt="PineTube Explore" width="210" /><br /><sub><b>PineTube Explore</b></sub></td>
+    <td align="center"><img src="screenshots/pinetube-player.png" alt="PineTube 720p HW Player" width="210" /><br /><sub><b>PineTube 720p HW Player</b></sub></td>
+    <td align="center"><img src="screenshots/pineide.png" alt="PineIDE Mobile AI IDE" width="210" /><br /><sub><b>PineIDE Mobile AI IDE</b></sub></td>
+  </tr>
+</table>
+
 ## Included Apps
 
 ### 1. PineCamera (`org.pinephone.PineCamera`)

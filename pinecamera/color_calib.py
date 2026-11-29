@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from typing import Optional
 
 import cv2
 import numpy as np
@@ -16,6 +17,19 @@ IMX258_CCM = np.array(
         [1.0754, -0.1553, 0.0799],
         [-0.1147, 1.3544, -0.2397],
         [0.0393, -0.1991, 1.1598],
+    ],
+    dtype=np.float32,
+)
+
+# Row-normalized 3x3 linear-RGB Color Correction Matrix for front OV8858 sensor
+# jointly fitted from IMG_20261129_131021.jpg (2048x1536) + IMG_20261129_130953.jpg (1280x720)
+# against the printed 24-patch ColorChecker RGB chart (Ridge lam=0.20; lowers CIE76
+# chromaticity dE from 18.11 -> 13.40 on 131021 and 22.12 -> 14.67 on 130953).
+OV8858_CCM = np.array(
+    [
+        [1.1013, -0.0231, -0.0782],
+        [-0.1555, 1.4131, -0.2575],
+        [0.0542, -0.3899, 1.3357],
     ],
     dtype=np.float32,
 )
@@ -73,6 +87,24 @@ def get_wb_label(wb_mode: str) -> str:
     return preset[0] if preset is not None else "Auto"
 
 
+def select_sensor_ccm(
+    sensor: Optional[str] = None,
+    is_rear_imx258: Optional[bool] = None,
+) -> Optional[np.ndarray]:
+    """Select the calibrated 3x3 CCM for either rear IMX258 or front OV8858."""
+    if sensor:
+        s = sensor.lower()
+        if "ov8858" in s or s == "front":
+            return OV8858_CCM
+        if "imx258" in s or s == "rear":
+            return IMX258_CCM
+    if is_rear_imx258 is True:
+        return IMX258_CCM
+    if is_rear_imx258 is False:
+        return OV8858_CCM
+    return None
+
+
 def _process_strip(
     rgb_in: np.ndarray,
     rgb_out: np.ndarray,
@@ -81,7 +113,7 @@ def _process_strip(
     gains: np.ndarray,
     mat_eff: np.ndarray,
     apply_soft_knee: bool,
-    apply_ccm: bool,
+    ccm: Optional[np.ndarray],
 ) -> None:
     """Transform a horizontal strip via NEON OpenCV LUT + 3x3 CCM in L2-friendly memory."""
     chunk = cv2.LUT(rgb_in[y0:y1], _SRGB_TO_LIN_LUT)
@@ -90,8 +122,8 @@ def _process_strip(
         hi = chunk > 0.85
         if np.any(hi):
             chunk[hi] = 0.85 + 0.15 * np.tanh((chunk[hi] - 0.85) / 0.15)
-        if apply_ccm:
-            cv2.transform(chunk, IMX258_CCM, dst=chunk)
+        if ccm is not None:
+            cv2.transform(chunk, ccm, dst=chunk)
     else:
         # Combined linear WB * EV * CCM matrix applied in one NEON pass
         cv2.transform(chunk, mat_eff, dst=chunk)
@@ -107,11 +139,13 @@ def apply_color_pipeline(
     wb_mode: str = "auto",
     exposure_ev: float = 0.0,
     color_calib: bool = True,
-    is_rear_imx258: bool = True,
+    is_rear_imx258: Optional[bool] = True,
+    sensor: Optional[str] = None,
     document_mode: bool = False,
 ) -> np.ndarray:
-    """Apply linear WB, EV gain with soft-knee highlight compression, CCM, and optional document crispness."""
-    apply_ccm = bool(color_calib and is_rear_imx258)
+    """Apply linear WB, EV gain with soft-knee highlight compression, sensor CCM, and optional document crispness."""
+    ccm = select_sensor_ccm(sensor=sensor, is_rear_imx258=is_rear_imx258) if color_calib else None
+    apply_ccm = ccm is not None
     has_wb = wb_mode != "auto" or apply_ccm
     has_ev = abs(float(exposure_ev)) > 1e-3
 
@@ -121,12 +155,12 @@ def apply_color_pipeline(
     out = np.ascontiguousarray(rgb)
     if apply_ccm or has_wb or has_ev:
         gains = np.array(get_wb_gains(wb_mode), dtype=np.float32)
-        if wb_mode == "auto" and apply_ccm:
+        if wb_mode == "auto" and ccm is IMX258_CCM:
             gains = gains * IMX258_AUTO_WB_TRIM
         if has_ev:
             gains = gains * np.float32(2.0 ** (float(exposure_ev) * 0.5))
 
-        base_ccm = IMX258_CCM if apply_ccm else np.eye(3, dtype=np.float32)
+        base_ccm = ccm if ccm is not None else np.eye(3, dtype=np.float32)
         mat_eff = (base_ccm * gains[np.newaxis, :]).astype(np.float32)
         apply_soft_knee = bool(has_ev and float(exposure_ev) > 0.0)
 
@@ -138,13 +172,13 @@ def apply_color_pipeline(
                 list(
                     pool.map(
                         lambda r: _process_strip(
-                            out, dst, r[0], r[1], gains, mat_eff, apply_soft_knee, apply_ccm
+                            out, dst, r[0], r[1], gains, mat_eff, apply_soft_knee, ccm
                         ),
                         ranges,
                     )
                 )
         else:
-            _process_strip(out, dst, 0, h, gains, mat_eff, apply_soft_knee, apply_ccm)
+            _process_strip(out, dst, 0, h, gains, mat_eff, apply_soft_knee, ccm)
         out = dst
 
     if document_mode:

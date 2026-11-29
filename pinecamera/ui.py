@@ -721,7 +721,7 @@ class CameraWindow(Adw.ApplicationWindow):
         qr_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         qr_row.set_halign(Gtk.Align.CENTER)
         self.calib_check = Gtk.CheckButton(label="Color Calib", active=True)
-        self.calib_check.set_tooltip_text("Apply ColorChecker IMX258 calibration matrix")
+        self.calib_check.set_tooltip_text("Apply ColorChecker calibration matrix (IMX258 rear / OV8858 front)")
         self.calib_check.connect("toggled", self._on_calib_toggled)
         self.qr_auto_open_check = Gtk.CheckButton(label="Auto-open QR", active=True)
         self.qr_auto_open_check.connect("toggled", lambda w: setattr(self, "qr_auto_open", w.get_active()))
@@ -877,7 +877,7 @@ class CameraWindow(Adw.ApplicationWindow):
         is_manual_rear = cam.facing == "rear" and self.rear_ctrl.exposure_mode == "manual"
         self.manual_exp_box.set_visible(is_manual_rear)
         self.ev_row.set_visible(not is_manual_rear)
-        self.calib_check.set_sensitive(cam.facing == "rear")
+        self.calib_check.set_sensitive(True)
         self.switch_btn.set_sensitive(len(self.cameras) > 1)
 
         self._suppress_res_signal = True

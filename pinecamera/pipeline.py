@@ -926,6 +926,7 @@ sys.exit(0 if saved > 0 else 2)
                                     exposure_ev=self.exposure_ev,
                                     color_calib=self.color_calibration,
                                     is_rear_imx258=is_rear_imx258,
+                                    sensor=cam.sensor or cam.facing,
                                     document_mode=(self.focus_mode == "documents"),
                                 )
                                 blur = cv2.GaussianBlur(proc_base, (0, 0), 0.9)
@@ -1057,7 +1058,8 @@ sys.exit(0 if saved > 0 else 2)
 
         rgb_bytes, w, h, _ = frame
         rgb_arr = np.frombuffer(rgb_bytes, dtype=np.uint8, count=w * h * 3).reshape((h, w, 3))
-        is_rear_imx258 = bool(cam and cam.facing == "rear" and ("imx258" in cam.sensor.lower() or cam.facing == "rear"))
+        is_rear_imx258 = bool(cam and cam.facing == "rear")
+        sensor_id = (cam.sensor or cam.facing) if cam else "rear"
         if self._last_frame_color_applied:
             proc_arr = rgb_arr
         else:
@@ -1067,6 +1069,7 @@ sys.exit(0 if saved > 0 else 2)
                 exposure_ev=0.0 if used_preview_frame else self.exposure_ev,
                 color_calib=self.color_calibration,
                 is_rear_imx258=is_rear_imx258,
+                sensor=sensor_id,
                 document_mode=(self.focus_mode == "documents"),
             )
         img = Image.fromarray(proc_arr, mode="RGB")
@@ -1095,7 +1098,7 @@ sys.exit(0 if saved > 0 else 2)
                 tags.append(f"WB:{get_wb_label(self.wb_mode)}")
             if abs(self.exposure_ev) > 1e-2:
                 tags.append(f"EV:{self.exposure_ev:+.2f}")
-            if self.color_calibration and is_rear_imx258:
+            if self.color_calibration:
                 tags.append("Calib")
             if self.focus_mode != "auto":
                 tags.append(self.focus_mode.title())

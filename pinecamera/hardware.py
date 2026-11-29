@@ -178,14 +178,40 @@ class CameraInfo:
         return "horizontal-flip" if mirrored else "none"
 
 
+# Mutter/Phoc logical monitor transform -> iio-sensor-proxy orientation convention
+DISPLAY_TRANSFORM_TO_ORIENTATION: dict[int, str] = {
+    0: "normal",
+    1: "left-up",
+    2: "bottom-up",
+    3: "right-up",
+}
+
+
 class OrientationMonitor:
-    """Passive read-only monitor for iio-sensor-proxy AccelerometerOrientation."""
+    """Monitors live Phosh/Phoc DisplayConfig transform with iio-sensor-proxy fallback."""
 
     def __init__(self, on_change: Optional[Callable[[str], None]] = None) -> None:
         self.on_change = on_change
         self.orientation: str = "normal"
+        self._session_bus: Optional[Gio.DBusConnection] = None
+        self._dc_sub_id: Optional[int] = None
         self._proxy: Optional[Gio.DBusProxy] = None
         self._sig_id: Optional[int] = None
+
+        try:
+            self._session_bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+            self._dc_sub_id = self._session_bus.signal_subscribe(
+                "org.gnome.Mutter.DisplayConfig",
+                "org.gnome.Mutter.DisplayConfig",
+                "MonitorsChanged",
+                "/org/gnome/Mutter/DisplayConfig",
+                None,
+                Gio.DBusSignalFlags.NONE,
+                self._on_display_monitors_changed,
+            )
+        except Exception:
+            self._session_bus = None
+            self._dc_sub_id = None
 
         try:
             bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
@@ -198,21 +224,87 @@ class OrientationMonitor:
                 "net.hadess.SensorProxy",
                 None,
             )
-            # Do NOT call ClaimAccelerometer (denied for unprivileged users); read cached/passive properties
+            self._sig_id = self._proxy.connect("g-properties-changed", self._on_props_changed)
+        except Exception:
+            self._proxy = None
+
+        self.refresh()
+
+    def _query_display_config(self) -> Optional[str]:
+        """Read current Phosh/Phoc logical monitor transform via org.gnome.Mutter.DisplayConfig."""
+        if not self._session_bus:
+            return None
+        try:
+            res = self._session_bus.call_sync(
+                "org.gnome.Mutter.DisplayConfig",
+                "/org/gnome/Mutter/DisplayConfig",
+                "org.gnome.Mutter.DisplayConfig",
+                "GetCurrentState",
+                None,
+                None,
+                Gio.DBusCallFlags.NONE,
+                800,
+                None,
+            )
+            unpacked = res.unpack() if res else None
+            logical_monitors = unpacked[2] if unpacked and len(unpacked) >= 3 else ()
+            chosen = None
+            for lm in logical_monitors:
+                if len(lm) >= 5 and lm[4]:  # primary monitor
+                    chosen = lm
+                    break
+            if chosen is None and logical_monitors:
+                chosen = logical_monitors[0]
+            if chosen is not None and len(chosen) >= 4:
+                transform = int(chosen[3]) % 4
+                return DISPLAY_TRANSFORM_TO_ORIENTATION.get(transform)
+        except Exception:
+            pass
+        return None
+
+    def _query_sensor_proxy(self) -> Optional[str]:
+        """Passive read-only query of iio-sensor-proxy cached AccelerometerOrientation."""
+        if not self._proxy:
+            return None
+        try:
+            # Do NOT call ClaimAccelerometer (denied for unprivileged users); read cached properties
             res = self._proxy.call_sync(
                 "org.freedesktop.DBus.Properties.GetAll",
                 GLib.Variant("(s)", ("net.hadess.SensorProxy",)),
                 Gio.DBusCallFlags.NONE,
-                1000,
+                800,
                 None,
             )
             props = res.unpack()[0] if res else {}
-            init_orient = props.get("AccelerometerOrientation")
-            if isinstance(init_orient, str) and init_orient in VALID_ORIENTATIONS:
-                self.orientation = init_orient
-            self._sig_id = self._proxy.connect("g-properties-changed", self._on_props_changed)
+            orient = props.get("AccelerometerOrientation")
+            if isinstance(orient, str) and orient in VALID_ORIENTATIONS:
+                return orient
         except Exception:
-            self._proxy = None
+            pass
+        return None
+
+    def refresh(self) -> str:
+        """Query live Phosh DisplayConfig transform (or SensorProxy fallback) and update orientation."""
+        orient = self._query_display_config()
+        if orient is None:
+            orient = self._query_sensor_proxy()
+        if orient in VALID_ORIENTATIONS:
+            self.orientation = orient
+        return self.orientation
+
+    def _on_display_monitors_changed(
+        self,
+        _conn: Gio.DBusConnection,
+        _sender: str,
+        _obj_path: str,
+        _iface: str,
+        _signal: str,
+        _params: GLib.Variant,
+    ) -> None:
+        old = self.orientation
+        new = self.refresh()
+        if new != old and self.on_change:
+            self.on_change(new)
 
     def _on_props_changed(self, _proxy: Gio.DBusProxy, changed: GLib.Variant, _invalidated) -> None:
         try:
@@ -227,6 +319,13 @@ class OrientationMonitor:
             pass
 
     def close(self) -> None:
+        if self._session_bus and self._dc_sub_id is not None:
+            try:
+                self._session_bus.signal_unsubscribe(self._dc_sub_id)
+            except Exception:
+                pass
+            self._dc_sub_id = None
+        self._session_bus = None
         if self._proxy and self._sig_id is not None:
             try:
                 self._proxy.disconnect(self._sig_id)

@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Trip.com
+GenericName=Travel Booking
+Comment=Lightweight Trip.com mobile travel client for PinePhone Pro
+Exec=/home/mobian/.local/bin/pinetrip %u
+Icon=org.pinephone.PineTrip
+Terminal=false
+Categories=Network;Travel;
+Keywords=trip;travel;flights;hotels;trains;booking;
+StartupNotify=true
+StartupWMClass=org.pinephone.PineTrip
+X-Purism-FormFactor=Workstation;Mobile;

@@ -92,6 +92,13 @@ exec /usr/bin/python3 -m pinedoctor.main "\$@"
 EOF
 sudo chmod 0755 /usr/local/bin/pinedoctor
 
+sudo tee /usr/local/bin/pinetrip > /dev/null << EOF
+#!/usr/bin/env bash
+export PYTHONPATH="$REPO_DIR\${PYTHONPATH:+:\$PYTHONPATH}"
+exec /usr/bin/python3 -m pinetrip.main "\$@"
+EOF
+sudo chmod 0755 /usr/local/bin/pinetrip
+
 # 2. Install GeoClue2, Polkit & NetworkManager hotspot forwarding permissions
 sudo install -m 0644 "$REPO_DIR/pinecamera/packaging/geoclue/pinecamera.conf" /etc/geoclue/conf.d/pinecamera.conf
 sudo install -m 0644 "$REPO_DIR/pinenav/packaging/geoclue/pinenav.conf" /etc/geoclue/conf.d/pinenav.conf
@@ -119,6 +126,7 @@ install -m 0644 "$REPO_DIR/pinecal/packaging/org.pinephone.PineCal.desktop" "$AP
 install -m 0644 "$REPO_DIR/pinewhatsapp/packaging/org.pinephone.PineWhatsApp.desktop" "$APP_DIR/"
 install -m 0644 "$REPO_DIR/pinebrowse/packaging/org.pinephone.PineBrowse.desktop" "$APP_DIR/"
 install -m 0644 "$REPO_DIR/pinedoctor/packaging/org.pinephone.PineDoctor.desktop" "$APP_DIR/"
+install -m 0644 "$REPO_DIR/pinetrip/packaging/org.pinephone.PineTrip.desktop" "$APP_DIR/"
 install -m 0644 "$REPO_DIR/pinecamera/packaging/org.pinephone.PineCamera.svg" "$ICON_DIR/"
 install -m 0644 "$REPO_DIR/pinenav/packaging/org.pinephone.PineNav.svg" "$ICON_DIR/"
 install -m 0644 "$REPO_DIR/pinecloud/packaging/org.pinephone.PineCloud.svg" "$ICON_DIR/"
@@ -131,6 +139,7 @@ install -m 0644 "$REPO_DIR/pinecal/packaging/org.pinephone.PineCal.svg" "$ICON_D
 install -m 0644 "$REPO_DIR/pinewhatsapp/packaging/org.pinephone.PineWhatsApp.svg" "$ICON_DIR/"
 install -m 0644 "$REPO_DIR/pinebrowse/packaging/org.pinephone.PineBrowse.svg" "$ICON_DIR/"
 install -m 0644 "$REPO_DIR/pinedoctor/packaging/org.pinephone.PineDoctor.svg" "$ICON_DIR/"
+install -m 0644 "$REPO_DIR/pinetrip/packaging/org.pinephone.PineTrip.svg" "$ICON_DIR/"
 install -m 0644 "$REPO_DIR/wallpapers/"*.jpg "$WALLPAPER_DIR/"
 
 if command -v gsettings >/dev/null 2>&1; then
@@ -174,7 +183,7 @@ if command -v gio >/dev/null 2>&1; then
   gio mime text/html org.pinephone.PineBrowse.desktop || true
 fi
 
-# 6. Ensure user-local ~/.local/bin/pinedoctor wrapper exists (matches desktop Exec path)
+# 6. Ensure user-local ~/.local/bin wrappers exist (matches desktop Exec paths)
 mkdir -p "$HOME/.local/bin"
 cat > "$HOME/.local/bin/pinedoctor" << EOF
 #!/usr/bin/env bash
@@ -183,4 +192,11 @@ exec /usr/bin/python3 -m pinedoctor.main "\$@"
 EOF
 chmod 0755 "$HOME/.local/bin/pinedoctor"
 
-echo "Done! Launch with 'pinecamera', 'pinenav', 'pinecloud', 'pinetalk', 'pinenet', 'pinetube', 'pineide', 'pinemail', 'pinecal', 'pinewhatsapp', 'pinebrowse', or 'pinedoctor' (or via the app grid)."
+cat > "$HOME/.local/bin/pinetrip" << EOF
+#!/usr/bin/env bash
+export PYTHONPATH="$REPO_DIR\${PYTHONPATH:+:\$PYTHONPATH}"
+exec /usr/bin/python3 -m pinetrip.main "\$@"
+EOF
+chmod 0755 "$HOME/.local/bin/pinetrip"
+
+echo "Done! Launch with 'pinecamera', 'pinenav', 'pinecloud', 'pinetalk', 'pinenet', 'pinetube', 'pineide', 'pinemail', 'pinecal', 'pinewhatsapp', 'pinebrowse', 'pinedoctor', or 'pinetrip' (or via the app grid)."

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#3592ff"/>
+      <stop offset="100%" stop-color="#1960d4"/>
+    </linearGradient>
+    <linearGradient id="arc" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#ffaa00"/>
+      <stop offset="100%" stop-color="#ffd24d"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="112" height="112" rx="28" fill="url(#bg)"/>
+  <!-- Flight/travel arc -->
+  <path d="M 28 84 C 42 52, 66 40, 96 42" fill="none" stroke="url(#arc)" stroke-width="6" stroke-linecap="round" stroke-dasharray="1 10"/>
+  <!-- Stylized destination pin -->
+  <circle cx="32" cy="86" r="8" fill="#ffb400"/>
+  <circle cx="32" cy="86" r="3.5" fill="#1960d4"/>
+  <!-- Crisp paper plane -->
+  <path d="M 98 34 L 40 58 L 62 68 L 98 34 Z" fill="#ffffff"/>
+  <path d="M 98 34 L 62 68 L 69 90 L 98 34 Z" fill="#dcebff"/>
+  <path d="M 62 68 L 69 90 L 76 74 Z" fill="#9bc2ff"/>
+</svg>

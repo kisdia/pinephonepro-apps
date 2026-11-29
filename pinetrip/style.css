@@ -1,0 +1,39 @@
+.pinetrip-progress {
+    min-height: 2px;
+}
+
+.pinetrip-progress trough {
+    min-height: 2px;
+    background-color: transparent;
+}
+
+.pinetrip-progress progress {
+    min-height: 2px;
+    background-color: #287dfa;
+}
+
+.pinetrip-bottom-bar {
+    padding: 4px 6px;
+    border-top: 1px solid alpha(@borders, 0.65);
+    background-color: @headerbar_bg_color;
+}
+
+.pinetrip-quick-btn {
+    padding: 4px 6px;
+    border-radius: 10px;
+    font-size: 0.85em;
+    font-weight: 600;
+}
+
+.pinetrip-quick-btn:checked,
+.pinetrip-quick-btn.active-section {
+    background-color: alpha(#287dfa, 0.22);
+    color: #7ab3ff;
+}
+
+.fullscreen-exit-btn {
+    margin: 12px;
+    border-radius: 99px;
+    background-color: alpha(#000000, 0.72);
+    color: #ffffff;
+}

@@ -100,6 +100,17 @@ Serverless persistent-world MMO & creature card battler written in Rust (`eframe
 Userspace Phosh swipe-down menu tile adding one-tap full-screen screenshots (`libphosh-plugin-screenshot-quick-setting.so`):
 - Folds the quick-settings drawer before capturing via `org.gnome.Shell.Screenshot` to `~/Pictures/Screenshots/` with desktop notifications (see [`phosh-screenshot-qs/README.md`](phosh-screenshot-qs/README.md))
 
+### 13. PineDoctor (`org.pinephone.PineDoctor`)
+Comprehensive native GTK4 + Libadwaita system diagnostics, warning, and one-tap optimization app for the **PinePhone Pro**:
+- **Live Telemetry Dashboard**: displays real-time RK818 battery percentage, voltage, current draw, wear, and temperature; EG25-G 4G modem registration, access technology, signal strength, and USB power control state; CPU/GPU thermals & load average; RAM/ZRAM swap usage; and root filesystem capacity
+- **Non-Destructive System Checks & One-Tap Optimizations**: verifies patched 6.18-rockchip kernel features (`rk818_battery.patch` + `dwc3_core.patch` for accurate SoC and USB DWC3 S3 deep sleep), battery health & brownout margin, `mem_sleep` deep-sleep mode, EG25-G modem / `ModemManager` / USB power persistence (`81-modem-eg25-ppp.rules`), `mmsd-tng` MMS carrier settings, `schedutil` CPU governor, thermal policy, ZRAM & VM swappiness, `earlyoom`, disk space, `journald` storage limits, background user-service bloat, and PipeWire / GeoClue / Polkit health
+- **Session-Only Root (`sudo`) Mode & Report Export**: holds root credentials strictly in memory (never written to disk), asks confirmation before running any privileged fix, records full command output, and exports Markdown diagnostic reports
+
+### 14. PineTrip (`org.pinephone.PineTrip`)
+Lightweight mobile-first GTK4 + Libadwaita + WebKitGTK 6.0 Trip.com travel client tailored for PinePhone Pro (`360×680`):
+- **Mobile Travel Navigation**: Android Mobile UA, automatic preservation of regional `*.trip.com` hosts (`uk.trip.com`, etc.), compact bottom quick-jump bar (`Home`, `Hotels`, `Flights`, `Trains`), full-screen toggle, zoom persistence, and persistent SQLite cookies/credentials
+- **RK3399 Resource Tuning & Privacy**: `DOCUMENT_VIEWER` cache model, `MemoryPressureSettings` (384 MB limit), WebRTC/media-stream disabled, static CSS-only hiding of mobile app-download banners (zero JS observer loops or background timers), native app-store deep-link blocking (`ctripglobal://`, `trip://`, `tripcom.go.link`), geolocation permission prompts, and `~/Downloads/` itinerary/boarding-pass downloads
+
 ## Documentation, Proposals & Kernel Patches
 
 - **Changelog**: [`CHANGELOG.md`](CHANGELOG.md) — detailed log of recent app, game, UI, and shell additions.
@@ -107,6 +118,7 @@ Userspace Phosh swipe-down menu tile adding one-tap full-screen screenshots (`li
 - **New Phone Deployment Guide**: [`DEPLOYMENT.md`](DEPLOYMENT.md) — complete step-by-step setup instructions for flashing/provisioning a fresh Mobian Trixie PinePhone Pro from scratch.
 - **Full Replication & System Tuning Guide**: [`SETUP_AND_TUNING.md`](SETUP_AND_TUNING.md) — covers package cleanup, `schedutil`, ZRAM, EarlyOOM, journald limits, GeoClue2/Polkit rules, Docker-compatible hotspot NAT forwarding, Phosh quick settings, and wallpapers.
 - **Battery & Suspend Kernel Patches**: [`patches/README.md`](patches/README.md) — archives `dwc3_core.patch` and `rk818_battery.patch` alongside a hardware telemetry assessment and recommended kernel improvements.
+- **EG25-G 4G Modem Recovery & Persistence**: [`patches/MODEM_FIX.md`](patches/MODEM_FIX.md) — documents `fix-eg25-modem.sh` (USB autosuspend/persist udev rules, `eg25-manager` restart drop-in, and MMS APN configuration).
 
 ## Dependencies (Debian / Mobian / Armbian)
 
@@ -128,4 +140,4 @@ chmod +x install.sh
 ./install.sh
 ```
 
-Then launch `PineCamera`, `PineNav`, `Nextcloud`, `Nextcloud Talk`, `VPN & Hotspot`, `PineTube`, `PineIDE`, `PineMail`, `PineCal`, `PineWhatsApp`, or `PineBrowse` from Phosh or via CLI (`pinecamera`, `pinenav`, `pinecloud`, `pinetalk`, `pinenet`, `pinetube`, `pineide`, `pinemail`, `pinecal`, `pinewhatsapp`, `pinebrowse`). See [`DEPLOYMENT.md`](DEPLOYMENT.md) for a full new-phone walkthrough.
+Then launch `PineCamera`, `PineNav`, `Nextcloud`, `Nextcloud Talk`, `VPN & Hotspot`, `PineTube`, `PineIDE`, `PineMail`, `PineCal`, `PineWhatsApp`, `PineBrowse`, `PineDoctor`, or `Trip.com` from Phosh or via CLI (`pinecamera`, `pinenav`, `pinecloud`, `pinetalk`, `pinenet`, `pinetube`, `pineide`, `pinemail`, `pinecal`, `pinewhatsapp`, `pinebrowse`, `pinedoctor`, `pinetrip`). See [`DEPLOYMENT.md`](DEPLOYMENT.md) for a full new-phone walkthrough.

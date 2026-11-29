@@ -14,7 +14,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 gi.require_version("Gdk", "4.0")
 
-from gi.repository import Adw, Gdk, Gio, GLib, Gtk
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango
 
 from . import APP_ID, APP_NAME
 from .db import PineTubeDB, fetch_thumbnail_async
@@ -114,6 +114,7 @@ class PineTubeWindow(Adw.ApplicationWindow):
         self.set_content(self.toast_overlay)
 
         self.root_stack = Gtk.Stack()
+        self.root_stack.set_hhomogeneous(False)
         self.root_stack.set_transition_type(Gtk.StackTransitionType.SLIDE_LEFT_RIGHT)
         self.toast_overlay.set_child(self.root_stack)
 
@@ -126,7 +127,7 @@ class PineTubeWindow(Adw.ApplicationWindow):
 
         self.browse_stack = Adw.ViewStack()
         header = Adw.HeaderBar()
-        self.switcher_title = Adw.ViewSwitcherTitle(title=APP_NAME, stack=self.browse_stack)
+        self.switcher_title = Adw.WindowTitle(title=APP_NAME, subtitle="")
         header.set_title_widget(self.switcher_title)
 
         refresh_btn = Gtk.Button(
@@ -150,9 +151,21 @@ class PineTubeWindow(Adw.ApplicationWindow):
         mini_info_btn.add_css_class("flat")
         mini_info_btn.set_hexpand(True)
         mini_info_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
-        self.mini_title = Gtk.Label(label="", xalign=0, ellipsize=3)
+        self.mini_title = Gtk.Label(
+            label="",
+            xalign=0,
+            ellipsize=Pango.EllipsizeMode.END,
+            width_chars=1,
+            max_width_chars=22,
+        )
         self.mini_title.add_css_class("heading")
-        self.mini_sub = Gtk.Label(label="", xalign=0, ellipsize=3)
+        self.mini_sub = Gtk.Label(
+            label="",
+            xalign=0,
+            ellipsize=Pango.EllipsizeMode.END,
+            width_chars=1,
+            max_width_chars=22,
+        )
         self.mini_sub.add_css_class("dim-label")
         mini_info_box.append(self.mini_title)
         mini_info_box.append(self.mini_sub)
@@ -178,7 +191,7 @@ class PineTubeWindow(Adw.ApplicationWindow):
         tv.add_bottom_bar(bottom_box)
 
         # Tab 1: Explore / Search
-        explore_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_top=8, margin_start=10, margin_end=10, margin_bottom=8)
+        explore_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_top=8, margin_start=8, margin_end=8, margin_bottom=8)
 
         self.search_entry = Gtk.SearchEntry(placeholder_text="Search YouTube or paste URL…")
         self.search_entry.connect("activate", self._on_search_submitted)
@@ -211,7 +224,7 @@ class PineTubeWindow(Adw.ApplicationWindow):
         self.browse_stack.add_titled_with_icon(explore_box, "explore", "Explore", "system-search-symbolic")
 
         # Tab 2: Subscriptions
-        subs_outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_top=8, margin_start=10, margin_end=10, margin_bottom=8)
+        subs_outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_top=8, margin_start=8, margin_end=8, margin_bottom=8)
         self.subs_channels_scroll = Gtk.ScrolledWindow()
         self.subs_channels_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
         self.subs_channels_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -233,7 +246,7 @@ class PineTubeWindow(Adw.ApplicationWindow):
         # Tab 3: Library (Watch Later + History)
         lib_scroll = Gtk.ScrolledWindow(vexpand=True)
         lib_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        lib_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=8, margin_start=10, margin_end=10, margin_bottom=12)
+        lib_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=8, margin_start=8, margin_end=8, margin_bottom=12)
 
         wl_hdr = Gtk.Label(label="Watch Later", xalign=0)
         wl_hdr.add_css_class("title-4")
@@ -298,7 +311,7 @@ class PineTubeWindow(Adw.ApplicationWindow):
         self.stage_overlay.add_overlay(self.audio_only_box)
 
         # Top HUD Bar
-        self.hud_top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.hud_top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         self.hud_top.add_css_class("player-hud-top")
         self.hud_top.set_valign(Gtk.Align.START)
 
@@ -306,10 +319,20 @@ class PineTubeWindow(Adw.ApplicationWindow):
         back_btn.add_css_class("hud-pill-btn")
         back_btn.connect("clicked", lambda *_: self._exit_player_to_browse())
 
-        self.hud_title = Gtk.Label(label="", xalign=0, hexpand=True, ellipsize=3)
+        self.hud_title = Gtk.Label(
+            label="",
+            xalign=0,
+            hexpand=True,
+            ellipsize=Pango.EllipsizeMode.END,
+            width_chars=1,
+            max_width_chars=22,
+        )
         self.hud_title.add_css_class("heading")
 
-        self.audio_btn = Gtk.Button(label="Audio")
+        self.audio_btn = Gtk.Button(
+            icon_name="audio-headphones-symbolic",
+            tooltip_text="Audio-Only Playback",
+        )
         self.audio_btn.add_css_class("hud-pill-btn")
         if self._audio_only:
             self.audio_btn.add_css_class("hud-pill-active")
@@ -388,35 +411,63 @@ class PineTubeWindow(Adw.ApplicationWindow):
         # Metadata / Actions below video
         self.meta_scroll = Gtk.ScrolledWindow(vexpand=True)
         self.meta_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        meta_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_top=12, margin_start=12, margin_end=12, margin_bottom=14)
+        meta_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_top=12, margin_start=8, margin_end=8, margin_bottom=14)
 
-        self.meta_title = Gtk.Label(label="", xalign=0, wrap=True)
+        self.meta_title = Gtk.Label(
+            label="",
+            xalign=0,
+            wrap=True,
+            wrap_mode=Pango.WrapMode.WORD_CHAR,
+            width_chars=1,
+            max_width_chars=28,
+        )
         self.meta_title.add_css_class("title-3")
         meta_box.append(self.meta_title)
 
         chan_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        self.meta_channel = Gtk.Label(label="", xalign=0, hexpand=True, ellipsize=3)
+        self.meta_channel = Gtk.Label(
+            label="",
+            xalign=0,
+            hexpand=True,
+            ellipsize=Pango.EllipsizeMode.END,
+            width_chars=1,
+            max_width_chars=22,
+        )
         self.meta_channel.add_css_class("dim-label")
         self.sub_btn = Gtk.Button(label="Subscribe")
         self.sub_btn.add_css_class("pill")
+        self.sub_btn.add_css_class("action-pill")
         self.sub_btn.connect("clicked", lambda *_: self._on_toggle_subscribe())
         chan_row.append(self.meta_channel)
         chan_row.append(self.sub_btn)
         meta_box.append(chan_row)
 
-        actions_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        actions_row = Gtk.FlowBox()
+        actions_row.set_selection_mode(Gtk.SelectionMode.NONE)
+        actions_row.set_homogeneous(False)
+        actions_row.set_column_spacing(6)
+        actions_row.set_row_spacing(6)
+        actions_row.set_min_children_per_line(1)
+        actions_row.set_max_children_per_line(3)
+
         self.save_btn = Gtk.Button(label="Watch Later")
         self.save_btn.add_css_class("pill")
+        self.save_btn.add_css_class("action-pill")
         self.save_btn.connect("clicked", lambda *_: self._on_toggle_bookmark())
 
         copy_btn = Gtk.Button(label="Copy Link")
         copy_btn.add_css_class("pill")
+        copy_btn.add_css_class("action-pill")
         copy_btn.connect("clicked", lambda *_: self._on_copy_video_link())
 
-        self.codec_badge = Gtk.Label(label="")
+        self.codec_badge = Gtk.Label(
+            label="",
+            ellipsize=Pango.EllipsizeMode.END,
+            width_chars=1,
+            max_width_chars=20,
+        )
         self.codec_badge.add_css_class("codec-badge")
-        self.codec_badge.set_halign(Gtk.Align.END)
-        self.codec_badge.set_hexpand(True)
+        self.codec_badge.set_halign(Gtk.Align.START)
         self.codec_badge.set_valign(Gtk.Align.CENTER)
 
         actions_row.append(self.save_btn)
@@ -424,7 +475,15 @@ class PineTubeWindow(Adw.ApplicationWindow):
         actions_row.append(self.codec_badge)
         meta_box.append(actions_row)
 
-        self.desc_label = Gtk.Label(label="", xalign=0, wrap=True, selectable=True)
+        self.desc_label = Gtk.Label(
+            label="",
+            xalign=0,
+            wrap=True,
+            wrap_mode=Pango.WrapMode.WORD_CHAR,
+            width_chars=1,
+            max_width_chars=32,
+            selectable=True,
+        )
         self.desc_label.add_css_class("body")
         self.desc_expander = Gtk.Expander(label="Description", child=self.desc_label)
         meta_box.append(self.desc_expander)
@@ -454,9 +513,9 @@ class PineTubeWindow(Adw.ApplicationWindow):
         thumb_ov = Gtk.Overlay()
         thumb_ov.add_css_class("thumb-box")
         thumb_ov.set_overflow(Gtk.Overflow.HIDDEN)
-        thumb_ov.set_size_request(132, 74)
+        thumb_ov.set_size_request(116, 66)
         pic = Gtk.Picture()
-        pic.set_size_request(132, 74)
+        pic.set_size_request(116, 66)
         pic.set_content_fit(Gtk.ContentFit.COVER)
         pic.set_can_shrink(True)
         thumb_ov.set_child(pic)
@@ -472,14 +531,29 @@ class PineTubeWindow(Adw.ApplicationWindow):
         row.append(thumb_ov)
 
         info_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, hexpand=True, valign=Gtk.Align.CENTER)
-        title_lbl = Gtk.Label(label=item.title, xalign=0, wrap=True, lines=2, ellipsize=3)
+        title_lbl = Gtk.Label(
+            label=item.title,
+            xalign=0,
+            wrap=True,
+            wrap_mode=Pango.WrapMode.WORD_CHAR,
+            lines=2,
+            ellipsize=Pango.EllipsizeMode.END,
+            width_chars=1,
+            max_width_chars=24,
+        )
         title_lbl.add_css_class("heading")
         info_box.append(title_lbl)
 
         parts = [p for p in (item.channel, format_views(item.view_count)) if p]
         if resume_pos >= 3.0:
             parts.append(f"Resume {format_duration(resume_pos)}")
-        sub_lbl = Gtk.Label(label=" · ".join(parts), xalign=0, ellipsize=3)
+        sub_lbl = Gtk.Label(
+            label=" · ".join(parts),
+            xalign=0,
+            ellipsize=Pango.EllipsizeMode.END,
+            width_chars=1,
+            max_width_chars=24,
+        )
         sub_lbl.add_css_class("dim-label")
         info_box.append(sub_lbl)
 

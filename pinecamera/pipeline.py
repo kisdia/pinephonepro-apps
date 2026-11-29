@@ -72,7 +72,9 @@ class CameraPipeline:
         self.resolution: str = "1280x720"         # Selected still capture resolution
         self.preview_resolution: str = "1280x720" # Smooth live viewfinder resolution
         self.last_capture_note: str = ""
-        self._native_4208_blocked: bool = False
+        # RK3399S RKISP1 caps ISP output at 2104x1560, so probing 4208x3120 wastes ~4s per session.
+        self._native_4208_blocked: bool = True
+        self._last_frame_color_applied: bool = False
         self.rotation_override: str = "auto"
         self.device_orientation: str = "normal"
         self.mirror_preview: bool = True
@@ -610,23 +612,33 @@ class CameraPipeline:
         frames: list[np.ndarray],
         target_w: int = 4208,
         target_h: int = 3120,
+        upscale: bool = True,
     ) -> np.ndarray:
-        """Align a native burst via phase correlation, denoise-merge, and upscale to 4208x3120."""
+        """Align a native burst via 4x-downscaled phase correlation, denoise-merge, and optionally upscale."""
         if not frames:
             raise ValueError("No frames supplied for full-resolution merge")
         base_h, base_w = frames[0].shape[:2]
         if len(frames) == 1:
             merged_base = frames[0]
         else:
-            ref_gray = cv2.cvtColor(frames[0], cv2.COLOR_RGB2GRAY).astype(np.float32)
+            small_w = max(64, base_w // 4)
+            small_h = max(64, base_h // 4)
+            ref_gray = cv2.cvtColor(
+                cv2.resize(frames[0], (small_w, small_h), interpolation=cv2.INTER_AREA),
+                cv2.COLOR_RGB2GRAY,
+            ).astype(np.float32)
             acc = frames[0].astype(np.float32)
             count = 1
             for frm in frames[1:]:
                 if frm.shape[:2] != (base_h, base_w):
                     continue
-                gray = cv2.cvtColor(frm, cv2.COLOR_RGB2GRAY).astype(np.float32)
-                (dx, dy), _resp = cv2.phaseCorrelate(ref_gray, gray)
-                if abs(dx) < 12.0 and abs(dy) < 12.0:
+                gray = cv2.cvtColor(
+                    cv2.resize(frm, (small_w, small_h), interpolation=cv2.INTER_AREA),
+                    cv2.COLOR_RGB2GRAY,
+                ).astype(np.float32)
+                (sdx, sdy), _resp = cv2.phaseCorrelate(ref_gray, gray)
+                dx, dy = sdx * 4.0, sdy * 4.0
+                if abs(dx) < 16.0 and abs(dy) < 16.0:
                     mat = np.float32([[1.0, 0.0, -dx], [0.0, 1.0, -dy]])
                     aligned = cv2.warpAffine(
                         frm,
@@ -639,12 +651,14 @@ class CameraPipeline:
                     count += 1
             merged_base = np.clip(acc / float(count), 0.0, 255.0).astype(np.uint8)
 
+        if not upscale:
+            return np.ascontiguousarray(merged_base)
         if (base_w, base_h) != (target_w, target_h):
-            upscaled = cv2.resize(merged_base, (target_w, target_h), interpolation=cv2.INTER_LANCZOS4)
+            upscaled = cv2.resize(merged_base, (target_w, target_h), interpolation=cv2.INTER_CUBIC)
         else:
             upscaled = merged_base
         blur = cv2.GaussianBlur(upscaled, (0, 0), 1.0)
-        sharp = cv2.addWeighted(upscaled, 1.30, blur, -0.30, 0)
+        sharp = cv2.addWeighted(upscaled, 1.25, blur, -0.25, 0)
         return np.ascontiguousarray(sharp)
 
     @staticmethod
@@ -659,14 +673,28 @@ class CameraPipeline:
         if raw.size < need_uv_end:
             return None
 
+        uv_rows = height // 2
         if stride_y == width and stride_uv == width and off_y == 0 and off_uv == width * height:
-            nv12 = raw[: width * height * 3 // 2].reshape((height * 3 // 2, width))
+            y_plane = raw[: width * height].reshape((height, width))
+            uv_plane = raw[width * height : width * height + uv_rows * width].reshape((uv_rows, width)).copy()
         else:
             y_plane = raw[off_y : off_y + height * stride_y].reshape((height, stride_y))[:, :width]
-            uv_rows = height // 2
-            uv_plane = raw[off_uv : off_uv + uv_rows * stride_uv].reshape((uv_rows, stride_uv))[:, :width]
-            nv12 = np.vstack((y_plane, uv_plane))
+            uv_plane = raw[off_uv : off_uv + uv_rows * stride_uv].reshape((uv_rows, stride_uv))[:, :width].copy()
 
+        # Repair RKISP1 unaligned-width DMA zero-UV dashes (U<14 & V<14 -> green streaks in RGB)
+        bad_chroma = (uv_plane[:, 0::2] < 14) & (uv_plane[:, 1::2] < 14)
+        if uv_rows >= 2 and np.any(bad_chroma):
+            uv_up = np.empty_like(uv_plane)
+            uv_up[0] = uv_plane[1]
+            uv_up[1:] = uv_plane[:-1]
+            uv_dn = np.empty_like(uv_plane)
+            uv_dn[-1] = uv_plane[-2]
+            uv_dn[:-1] = uv_plane[1:]
+            uv_interp = ((uv_up.astype(np.uint16) + uv_dn.astype(np.uint16)) >> 1).astype(np.uint8)
+            mask2 = np.repeat(bad_chroma, 2, axis=1)
+            uv_plane = np.where(mask2, uv_interp, uv_plane)
+
+        nv12 = np.vstack((y_plane, uv_plane))
         return cv2.cvtColor(nv12, cv2.COLOR_YUV2RGB_NV12)
 
     def _capture_libcamera_nv12_frames(
@@ -674,12 +702,13 @@ class CameraPipeline:
         cam_path: str,
         width: int,
         height: int,
-        warmup: int = 8,
+        min_warmup: int = 5,
+        max_warmup: int = 16,
         keep: int = 1,
         first_frame_timeout: float = 4.5,
         total_timeout: float = 12.0,
     ) -> list[np.ndarray]:
-        """Capture NV12 frames via isolated libcamerasrc subprocess so main process avoids libcamera init."""
+        """Capture NV12 frames via isolated libcamerasrc subprocess with adaptive AGC convergence."""
         helper = """
 import json, sys, time, gi
 gi.require_version("Gst", "1.0")
@@ -688,8 +717,8 @@ from gi.repository import Gst, GstVideo
 Gst.init(None)
 out_dir, cam_path = sys.argv[1], sys.argv[2]
 w, h = int(sys.argv[3]), int(sys.argv[4])
-warmup, keep = int(sys.argv[5]), int(sys.argv[6])
-first_to, total_to = float(sys.argv[7]), float(sys.argv[8])
+min_wu, max_wu, keep = int(sys.argv[5]), int(sys.argv[6]), int(sys.argv[7])
+first_to, total_to = float(sys.argv[8]), float(sys.argv[9])
 pipe = Gst.parse_launch(
     f'libcamerasrc camera-name="{cam_path}" ! '
     f'video/x-raw,format=NV12,width={w},height={h} ! '
@@ -701,6 +730,8 @@ t0 = time.monotonic()
 deadline = t0 + total_to
 got = 0
 saved = 0
+converged = False
+prev_y = None
 meta = {"stride_y": w, "stride_uv": w, "off_y": 0, "off_uv": w * h, "saved": 0}
 while saved < keep:
     now = time.monotonic()
@@ -711,24 +742,41 @@ while saved < keep:
     smp = appsink.emit("try-pull-sample", 200 * Gst.MSECOND)
     if smp is None:
         continue
-    if got == 0:
-        vi = GstVideo.VideoInfo.new_from_caps(smp.get_caps())
-        if vi:
-            n_planes = int(vi.finfo.n_planes) if vi.finfo else 1
-            meta["stride_y"] = int(vi.stride[0])
-            meta["stride_uv"] = int(vi.stride[1]) if n_planes > 1 else int(vi.stride[0])
-            meta["off_y"] = int(vi.offset[0])
-            meta["off_uv"] = int(vi.offset[1]) if n_planes > 1 else int(vi.stride[0] * h)
-    got += 1
-    if got > warmup:
-        buf = smp.get_buffer()
-        ok, mi = buf.map(Gst.MapFlags.READ)
-        if ok:
-            with open(f"{out_dir}/f{saved}.nv12", "wb") as f:
-                f.write(mi.data)
-            buf.unmap(mi)
-            saved += 1
-            meta["saved"] = saved
+    buf = smp.get_buffer()
+    ok, mi = buf.map(Gst.MapFlags.READ)
+    if not ok:
+        continue
+    try:
+        if got == 0:
+            vi = GstVideo.VideoInfo.new_from_caps(smp.get_caps())
+            if vi:
+                n_planes = int(vi.finfo.n_planes) if vi.finfo else 1
+                meta["stride_y"] = int(vi.stride[0])
+                meta["stride_uv"] = int(vi.stride[1]) if n_planes > 1 else int(vi.stride[0])
+                meta["off_y"] = int(vi.offset[0])
+                meta["off_uv"] = int(vi.offset[1]) if n_planes > 1 else int(vi.stride[0] * h)
+        got += 1
+        off_y = meta["off_y"]
+        y_end = min(len(mi.data), off_y + h * meta["stride_y"])
+        y_sample = mi.data[off_y:y_end:509]
+        y_mean = (sum(y_sample) / len(y_sample)) if len(y_sample) > 0 else 0.0
+        if not converged:
+            is_bright_settled = (
+                got >= min_wu and y_mean >= 24.0 and prev_y is not None and abs(y_mean - prev_y) < 3.5
+            )
+            if is_bright_settled or got >= max_wu:
+                converged = True
+            prev_y = y_mean
+            if not converged:
+                continue
+        else:
+            prev_y = y_mean
+        with open(f"{out_dir}/f{saved}.nv12", "wb") as f:
+            f.write(mi.data)
+        saved += 1
+        meta["saved"] = saved
+    finally:
+        buf.unmap(mi)
 pipe.set_state(Gst.State.NULL)
 pipe.get_state(1 * Gst.SECOND)
 with open(f"{out_dir}/meta.json", "w") as f:
@@ -745,7 +793,8 @@ sys.exit(0 if saved > 0 else 2)
                 cam_path,
                 str(width),
                 str(height),
-                str(warmup),
+                str(min_warmup),
+                str(max_warmup),
                 str(keep),
                 f"{first_frame_timeout:.2f}",
                 f"{total_timeout:.2f}",
@@ -802,7 +851,7 @@ sys.exit(0 if saved > 0 else 2)
             if self._closing.is_set():
                 return None
             self._stop_locked()
-            time.sleep(0.35)
+            time.sleep(0.18)
             w, h = map(int, self.resolution.split("x"))
             flip_method = self.get_effective_flip_method(cam)
 
@@ -814,12 +863,14 @@ sys.exit(0 if saved > 0 else 2)
 
                 if use_libcamera_direct:
                     raw_rgb: Optional[np.ndarray] = None
+                    is_rear_imx258 = bool(cam and cam.facing == "rear")
                     if self.resolution == "2104x1560":
                         frames = self._capture_libcamera_nv12_frames(
                             cam.camera_path,
                             2104,
                             1560,
-                            warmup=8,
+                            min_warmup=5,
+                            max_warmup=16,
                             keep=1,
                             first_frame_timeout=4.5,
                             total_timeout=10.0,
@@ -833,10 +884,11 @@ sys.exit(0 if saved > 0 else 2)
                                 cam.camera_path,
                                 4208,
                                 3120,
-                                warmup=4,
+                                min_warmup=4,
+                                max_warmup=10,
                                 keep=1,
                                 first_frame_timeout=3.5,
-                                total_timeout=12.0,
+                                total_timeout=10.0,
                             )
                             if frames_full:
                                 raw_rgb = frames_full[-1]
@@ -849,16 +901,44 @@ sys.exit(0 if saved > 0 else 2)
                                 cam.camera_path,
                                 2104,
                                 1560,
-                                warmup=8,
-                                keep=4,
+                                min_warmup=5,
+                                max_warmup=15,
+                                keep=2,
                                 first_frame_timeout=4.5,
-                                total_timeout=12.0,
+                                total_timeout=10.0,
                             )
                             if burst:
-                                raw_rgb = self._merge_frames_to_full_res(burst, 4208, 3120)
+                                # Merge, flip/crop, color-calibrate, and sharpen at 2104x1560 (4x faster), then 2x cubic upscale
+                                merged_base = self._merge_frames_to_full_res(
+                                    burst, 4208, 3120, upscale=False
+                                )
+                                proc_base = self._apply_flip_crop_balance(
+                                    merged_base,
+                                    flip_method,
+                                    self.zoom,
+                                    0.0,
+                                    self.contrast,
+                                    self.saturation,
+                                )
+                                proc_base = apply_color_pipeline(
+                                    proc_base,
+                                    wb_mode=self.wb_mode,
+                                    exposure_ev=self.exposure_ev,
+                                    color_calib=self.color_calibration,
+                                    is_rear_imx258=is_rear_imx258,
+                                    document_mode=(self.focus_mode == "documents"),
+                                )
+                                blur = cv2.GaussianBlur(proc_base, (0, 0), 0.9)
+                                proc_base = cv2.addWeighted(proc_base, 1.25, blur, -0.25, 0)
+                                bh, bw = proc_base.shape[:2]
+                                upscaled = np.ascontiguousarray(
+                                    cv2.resize(proc_base, (bw * 2, bh * 2), interpolation=cv2.INTER_CUBIC)
+                                )
+                                self._last_frame_color_applied = True
                                 self.last_capture_note = "4208×3120 (13MP MFSR)"
+                                best_frame = (upscaled.tobytes(), bw * 2, bh * 2, time.monotonic())
 
-                    if raw_rgb is not None:
+                    if raw_rgb is not None and best_frame is None:
                         proc_rgb = self._apply_flip_crop_balance(
                             raw_rgb,
                             flip_method,
@@ -934,7 +1014,7 @@ sys.exit(0 if saved > 0 else 2)
             finally:
                 if strobe_used and flash_mode != "torch":
                     self.flash.strobe_off()
-                time.sleep(0.35)
+                time.sleep(0.18)
 
         # Restore live preview outside self._lock so GTK main thread can acquire self._lock cleanly
         self._restore_preview_on_main(cam)
@@ -952,6 +1032,7 @@ sys.exit(0 if saved > 0 else 2)
         cam = self.camera
         strobe_used = False
         self.last_capture_note = ""
+        self._last_frame_color_applied = False
 
         used_preview_frame = not (cam and self.resolution != self.preview_resolution)
         if not used_preview_frame:
@@ -977,14 +1058,17 @@ sys.exit(0 if saved > 0 else 2)
         rgb_bytes, w, h, _ = frame
         rgb_arr = np.frombuffer(rgb_bytes, dtype=np.uint8, count=w * h * 3).reshape((h, w, 3))
         is_rear_imx258 = bool(cam and cam.facing == "rear" and ("imx258" in cam.sensor.lower() or cam.facing == "rear"))
-        proc_arr = apply_color_pipeline(
-            rgb_arr,
-            wb_mode=self.wb_mode,
-            exposure_ev=0.0 if used_preview_frame else self.exposure_ev,
-            color_calib=self.color_calibration,
-            is_rear_imx258=is_rear_imx258,
-            document_mode=(self.focus_mode == "documents"),
-        )
+        if self._last_frame_color_applied:
+            proc_arr = rgb_arr
+        else:
+            proc_arr = apply_color_pipeline(
+                rgb_arr,
+                wb_mode=self.wb_mode,
+                exposure_ev=0.0 if used_preview_frame else self.exposure_ev,
+                color_calib=self.color_calibration,
+                is_rear_imx258=is_rear_imx258,
+                document_mode=(self.focus_mode == "documents"),
+            )
         img = Image.fromarray(proc_arr, mode="RGB")
 
         # If front preview is mirrored, un-mirror saved photo unless user explicitly wants mirrored selfies

@@ -78,12 +78,12 @@ exec /usr/bin/python3 -m pinewhatsapp.main "\$@"
 EOF
 sudo chmod 0755 /usr/local/bin/pinewhatsapp
 
-sudo tee /usr/local/bin/pinebrowse > /dev/null << EOF
-#!/usr/bin/env bash
-export PYTHONPATH="$REPO_DIR\${PYTHONPATH:+:\$PYTHONPATH}"
-exec /usr/bin/python3 -m pinebrowse.main "\$@"
-EOF
-sudo chmod 0755 /usr/local/bin/pinebrowse
+if [ -f "$REPO_DIR/pinebrowse/Cargo.toml" ] && command -v cargo >/dev/null 2>&1; then
+  (cd "$REPO_DIR/pinebrowse" && cargo build --release)
+  sudo install -m 0755 "$REPO_DIR/pinebrowse/target/release/pinebrowse" /usr/local/bin/pinebrowse
+  mkdir -p "$HOME/.local/bin"
+  install -m 0755 "$REPO_DIR/pinebrowse/target/release/pinebrowse" "$HOME/.local/bin/pinebrowse"
+fi
 
 sudo tee /usr/local/bin/pinedoctor > /dev/null << EOF
 #!/usr/bin/env bash

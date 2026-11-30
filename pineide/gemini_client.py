@@ -13,6 +13,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import requests
 
+from .config import sanitize_history
 from .sudo_manager import SudoSession
 
 
@@ -118,6 +119,17 @@ class GeminiSession:
     def clear(self) -> None:
         with self._lock:
             self.history.clear()
+
+    def get_history_snapshot(self) -> List[Dict[str, Any]]:
+        """Return a thread-safe deep copy of current Gemini conversation history."""
+        with self._lock:
+            return copy.deepcopy(self.history)
+
+    def load_history(self, entries: Any) -> None:
+        """Replace in-memory history with sanitized entries loaded from disk."""
+        sanitized = sanitize_history(entries)
+        with self._lock:
+            self.history = copy.deepcopy(sanitized)
 
     def _execute_tool(
         self,

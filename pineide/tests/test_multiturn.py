@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -11,6 +12,13 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from pineide.config import (
+    clear_conversation,
+    get_conversation_file,
+    load_conversation,
+    sanitize_history,
+    save_conversation,
+)
 from pineide.gemini_client import GeminiSession
 from pineide.sudo_manager import SudoSession
 
@@ -106,6 +114,53 @@ class GeminiSessionMultiTurnTests(unittest.TestCase):
         self.assertLessEqual(len(self.sess.history), 20)
         self.assertEqual(self.sess.history[0]["role"], "user")
 
+    def test_conversation_persistence_sanitize_and_clear(self) -> None:
+        old = os.environ.get("PINEIDE_CONFIG_DIR")
+        with tempfile.TemporaryDirectory() as tmp:
+            os.environ["PINEIDE_CONFIG_DIR"] = tmp
+            try:
+                msgs = [
+                    {"role": "user", "text": "Hello", "badges": ["Voice 1.2s"], "tool_logs": []},
+                    {"role": "model", "text": "Hi there!", "badges": [], "tool_logs": ["list_files(.) -> 3 items"]},
+                ]
+                hist = [
+                    {"role": "model", "parts": [{"text": "stale orphan model"}]},
+                    {"role": "user", "parts": [{"text": "Hello"}, {"inline_data": {"mime_type": "image/jpeg", "data": "abc"}}]},
+                    {"role": "model", "parts": [{"text": "Hi there!"}]},
+                ]
+                save_conversation(msgs, hist)
+                conv_path = get_conversation_file()
+                self.assertTrue(conv_path.is_file())
+                self.assertEqual(stat.S_IMODE(conv_path.stat().st_mode), 0o600)
+
+                loaded_msgs, loaded_hist = load_conversation()
+                self.assertEqual(loaded_msgs, msgs)
+                # Leading model turn stripped & inline_data omitted
+                self.assertEqual(loaded_hist, [
+                    {"role": "user", "parts": [{"text": "Hello"}]},
+                    {"role": "model", "parts": [{"text": "Hi there!"}]},
+                ])
+
+                sess2 = GeminiSession(SudoSession())
+                sess2.load_history(loaded_hist)
+                self.assertEqual(sess2.get_history_snapshot(), loaded_hist)
+                self.assertEqual(sanitize_history([{"role": "model", "parts": [{"text": "only model"}]}]), [])
+
+                # Corrupt file fails safely
+                conv_path.write_text("{not valid json", encoding="utf-8")
+                self.assertEqual(load_conversation(), ([], []))
+
+                save_conversation(msgs, loaded_hist)
+                self.assertTrue(conv_path.is_file())
+                clear_conversation()
+                self.assertFalse(conv_path.exists())
+                self.assertEqual(load_conversation(), ([], []))
+            finally:
+                if old is None:
+                    os.environ.pop("PINEIDE_CONFIG_DIR", None)
+                else:
+                    os.environ["PINEIDE_CONFIG_DIR"] = old
+
 
 @unittest.skipUnless(shutil.which("phoc"), "phoc required for Wayland GTK4 integration test")
 class PineIDEHeadlessMultiTurnUITests(unittest.TestCase):
@@ -179,11 +234,12 @@ class MultiTurnTestApp(PineIDEApp):
             if idx == 1 and kw.get("on_confirm_sudo"):
                 def approve():
                     dlg = win.get_visible_dialog()
-                    if dlg is not None:
-                        dlg.emit("response", "allow")
-                        dlg.close()
+                    if dlg is None:
+                        return True
+                    dlg.emit("response", "allow")
+                    dlg.close()
                     return False
-                GLib.timeout_add(80, approve)
+                GLib.timeout_add(60, approve)
                 ok = kw["on_confirm_sudo"]("echo test")
                 assert ok is True
             time.sleep(0.04)
@@ -260,29 +316,133 @@ sys.exit(app.run([]))
         env["WLR_LIBINPUT_NO_DEVICES"] = "1"
         env["PINEIDE_ROOT"] = str(Path(__file__).resolve().parents[1])
 
-        with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as tf:
-            tf.write(script)
-            script_path = tf.name
+        with tempfile.TemporaryDirectory() as cfg_tmp:
+            env["PINEIDE_CONFIG_DIR"] = cfg_tmp
+            with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as tf:
+                tf.write(script)
+                script_path = tf.name
 
-        try:
-            proc = subprocess.run(
-                ["phoc", "-E", f"{sys.executable} -X faulthandler {script_path}"],
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=30.0,
-            )
-        finally:
             try:
-                os.unlink(script_path)
-            except OSError:
-                pass
+                proc = subprocess.run(
+                    ["phoc", "-E", f"{sys.executable} -X faulthandler {script_path}"],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=30.0,
+                )
+            finally:
+                try:
+                    os.unlink(script_path)
+                except OSError:
+                    pass
 
         combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
         self.assertEqual(proc.returncode, 0, f"phoc test failed:\n{combined}")
         self.assertIn("ALL_4_TURNS_OK", combined)
         self.assertNotIn("Broken accounting of active state", combined)
         self.assertNotIn("Failed to set text", combined)
+        self.assertNotIn("TEST_TIMEOUT", combined)
+
+    def test_autosave_restore_across_relaunch_and_explicit_clear(self) -> None:
+        script = """
+import os, sys, time, traceback
+sys.path.insert(0, os.environ["PINEIDE_ROOT"])
+import gi
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+from gi.repository import Adw, GLib
+from pineide.config import get_conversation_file, load_conversation, save_config
+from pineide.ui import PineIDEApp, PineIDEWindow
+
+save_config({"api_key": "test-key", "model": "gemini-flash-latest", "workspace": "/home/mobian", "include_open_file": False})
+
+class PersistTestApp(PineIDEApp):
+    def __init__(self):
+        super().__init__()
+        self.set_application_id("org.pinephone.PineIDE.PersistTest")
+
+    def do_activate(self):
+        super().do_activate()
+        win = self.get_active_window()
+        mid_checked = {"ok": False}
+
+        def fake_post(_api_key, _model, payload):
+            # Question must already be persisted on disk while Gemini request is in-flight
+            msgs_mid, _ = load_conversation()
+            assert len(msgs_mid) == 1 and msgs_mid[0]["text"] == "Question one", f"Question not autosaved: {msgs_mid}"
+            mid_checked["ok"] = True
+            time.sleep(0.05)
+            turn_n = len([c for c in payload["contents"] if c.get("role") == "user"])
+            return {"candidates": [{"content": {"role": "model", "parts": [{"text": f"Saved answer {turn_n}"}]}}]}
+
+        win.gemini._post_generate = fake_post
+        win.prompt_entry.set_text("Question one")
+        win.send_btn.emit("clicked")
+
+        def check_after_answer():
+            try:
+                if win._send_pending or win._busy or not mid_checked["ok"]:
+                    return True
+                msgs, hist = load_conversation()
+                assert len(msgs) == 2, f"Expected Q+A saved, got {msgs}"
+                assert msgs[1]["text"] == "Saved answer 1"
+                assert len(hist) == 2
+
+                # Close first window cleanly and simulate relaunch via fresh PineIDEWindow
+                win.close()
+                win2 = PineIDEWindow(self)
+                win2.present()
+                assert len(win2._chat_messages) == 2, f"Restored messages mismatch: {win2._chat_messages}"
+                assert win2.gemini.get_history_snapshot() == hist
+
+                # Verify explicit clear removes in-memory messages, LLM history, and disk file
+                win2.clear_chat_history()
+                assert len(win2._chat_messages) == 0
+                assert win2.gemini.get_history_snapshot() == []
+                assert not get_conversation_file().exists()
+                win2.close()
+                print("PERSIST_RESTORE_CLEAR_OK", flush=True)
+            except Exception:
+                traceback.print_exc()
+                self.quit_cleanly()
+                return False
+            self.quit_cleanly()
+            return False
+
+        GLib.timeout_add(120, check_after_answer)
+        GLib.timeout_add(10000, lambda: (print("TEST_TIMEOUT", flush=True), self.quit_cleanly(), False)[2])
+
+app = PersistTestApp()
+sys.exit(app.run([]))
+"""
+        env = dict(os.environ)
+        env["WLR_BACKENDS"] = "headless"
+        env["WLR_LIBINPUT_NO_DEVICES"] = "1"
+        env["PINEIDE_ROOT"] = str(Path(__file__).resolve().parents[1])
+
+        with tempfile.TemporaryDirectory() as cfg_tmp:
+            env["PINEIDE_CONFIG_DIR"] = cfg_tmp
+            with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as tf:
+                tf.write(script)
+                script_path = tf.name
+
+            try:
+                proc = subprocess.run(
+                    ["phoc", "-E", f"{sys.executable} -X faulthandler {script_path}"],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=30.0,
+                )
+            finally:
+                try:
+                    os.unlink(script_path)
+                except OSError:
+                    pass
+
+        combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        self.assertEqual(proc.returncode, 0, f"persist phoc test failed:\n{combined}")
+        self.assertIn("PERSIST_RESTORE_CLEAR_OK", combined)
         self.assertNotIn("TEST_TIMEOUT", combined)
 
 

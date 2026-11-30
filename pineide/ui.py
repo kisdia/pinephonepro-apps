@@ -6,7 +6,7 @@ import os
 import threading
 import time
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import gi
 
@@ -21,7 +21,16 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk, GtkSource, Pango, Vte
 from . import APP_ID, APP_NAME
 from .audio import PushToTalkRecorder
 from .camera_capture import CameraCaptureDialog
-from .config import AVAILABLE_MODELS, get_effective_api_key, load_config, save_config
+from .config import (
+    AVAILABLE_MODELS,
+    MAX_SAVED_MESSAGES,
+    clear_conversation,
+    get_effective_api_key,
+    load_config,
+    load_conversation,
+    save_config,
+    save_conversation,
+)
 from .gemini_client import GeminiSession
 from .sudo_manager import SudoSession
 
@@ -40,6 +49,7 @@ class PineIDEWindow(Adw.ApplicationWindow):
         self.recorder = PushToTalkRecorder()
         self.gemini = GeminiSession(self.sudo)
 
+        self._chat_messages: List[Dict[str, Any]] = []
         self._attachments: List[Tuple[bytes, str]] = []  # (jpeg_bytes, label)
         self._current_dir = Path(self.config["workspace"])
         self._open_file: Optional[Path] = None
@@ -135,7 +145,7 @@ class PineIDEWindow(Adw.ApplicationWindow):
         self.chat_scroll.set_child(self.chat_box)
         outer.append(self.chat_scroll)
 
-        self._add_welcome_banner()
+        self._restore_saved_conversation()
 
         # Live busy / tool step bar
         self.busy_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -583,15 +593,8 @@ class PineIDEWindow(Adw.ApplicationWindow):
             self.toast_overlay.add_toast(Adw.Toast(title="Settings saved"))
 
         def on_clear(*_a) -> None:
-            self.gemini.clear()
-            child = self.chat_box.get_first_child()
-            while child is not None:
-                nxt = child.get_next_sibling()
-                self.chat_box.remove(child)
-                child = nxt
-            self._add_welcome_banner()
+            self.clear_chat_history()
             dlg.close()
-            self.toast_overlay.add_toast(Adw.Toast(title="Chat history cleared"))
 
         save_btn.connect("clicked", on_save)
         clear_btn.connect("clicked", on_clear)
@@ -614,6 +617,60 @@ class PineIDEWindow(Adw.ApplicationWindow):
         box.append(t)
         box.append(d)
         self.chat_box.append(box)
+
+    def _persist_conversation(self) -> None:
+        try:
+            save_conversation(self._chat_messages, self.gemini.get_history_snapshot())
+        except Exception:
+            pass
+
+    def _restore_saved_conversation(self) -> None:
+        messages, history = load_conversation()
+        self.gemini.load_history(history)
+        self._chat_messages = list(messages)
+        if self._chat_messages:
+            for msg in self._chat_messages:
+                self._append_chat_bubble(
+                    msg["role"],
+                    msg["text"],
+                    badges=msg.get("badges") or None,
+                    tool_logs=msg.get("tool_logs") or None,
+                )
+        else:
+            self._add_welcome_banner()
+
+    def _record_and_append_message(
+        self,
+        role: str,
+        text: str,
+        badges: Optional[List[str]] = None,
+        tool_logs: Optional[List[str]] = None,
+    ) -> None:
+        self._append_chat_bubble(role, text, badges=badges, tool_logs=tool_logs)
+        self._chat_messages.append(
+            {
+                "role": role,
+                "text": text,
+                "badges": list(badges or []),
+                "tool_logs": list(tool_logs or []),
+            }
+        )
+        if len(self._chat_messages) > MAX_SAVED_MESSAGES:
+            self._chat_messages = self._chat_messages[-MAX_SAVED_MESSAGES:]
+        self._persist_conversation()
+
+    def clear_chat_history(self) -> None:
+        """Clear active chat bubbles, LLM context, and persisted conversation."""
+        self.gemini.clear()
+        self._chat_messages.clear()
+        clear_conversation()
+        child = self.chat_box.get_first_child()
+        while child is not None:
+            nxt = child.get_next_sibling()
+            self.chat_box.remove(child)
+            child = nxt
+        self._add_welcome_banner()
+        self.toast_overlay.add_toast(Adw.Toast(title="Chat history cleared"))
 
     def _scroll_chat_bottom(self) -> bool:
         if self._cleaned_up:
@@ -926,7 +983,7 @@ class PineIDEWindow(Adw.ApplicationWindow):
             open_file_context=open_ctx,
         )
 
-        self._append_chat_bubble("user", text or "(Voice / Camera input)", badges=badges)
+        self._record_and_append_message("user", text or "(Voice / Camera input)", badges=badges)
         self.prompt_entry.set_text("")
         self._clear_attachment_chips()
 
@@ -962,9 +1019,9 @@ class PineIDEWindow(Adw.ApplicationWindow):
             self._set_busy(False)
             self._cancel_event = None
             if err:
-                self._append_chat_bubble("model", f"Error: {err}")
+                self._record_and_append_message("model", f"Error: {err}")
             elif res is not None:
-                self._append_chat_bubble("model", res.text, tool_logs=res.tool_logs)
+                self._record_and_append_message("model", res.text, tool_logs=res.tool_logs)
             return False
 
         threading.Thread(target=work, daemon=True).start()

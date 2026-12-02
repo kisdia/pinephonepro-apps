@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=PineFit
+GenericName=Fitness Coach
+Comment=Customisable no-equipment fitness routines with chibi anime guide, Piper voice coach, alarms, and music
+Exec=/usr/local/bin/pinefit
+Icon=org.pinephone.PineFit
+Terminal=false
+Categories=Sports;Utility;
+Keywords=fitness;workout;exercise;routine;alarm;anime;pinephone;
+StartupNotify=true
+X-Purism-FormFactor=Workstation;Mobile;

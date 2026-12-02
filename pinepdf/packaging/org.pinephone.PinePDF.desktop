@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=PinePDF
+GenericName=PDF Viewer
+Comment=High-performance native Rust + Poppler PDF reader for PinePhone Pro
+Exec=/usr/local/bin/pinepdf %U
+Icon=org.pinephone.PinePDF
+Terminal=false
+Categories=Office;Viewer;
+MimeType=application/pdf;
+Keywords=pdf;document;reader;viewer;pinephone;
+StartupNotify=true
+X-Purism-FormFactor=Workstation;Mobile;

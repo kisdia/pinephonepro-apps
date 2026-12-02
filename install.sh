@@ -85,6 +85,20 @@ if [ -f "$REPO_DIR/pinebrowse/Cargo.toml" ] && command -v cargo >/dev/null 2>&1;
   install -m 0755 "$REPO_DIR/pinebrowse/target/release/pinebrowse" "$HOME/.local/bin/pinebrowse"
 fi
 
+if [ -f "$REPO_DIR/pinepdf/Cargo.toml" ] && command -v cargo >/dev/null 2>&1; then
+  (cd "$REPO_DIR/pinepdf" && cargo build --release)
+  sudo install -m 0755 "$REPO_DIR/pinepdf/target/release/pinepdf" /usr/local/bin/pinepdf
+  mkdir -p "$HOME/.local/bin"
+  install -m 0755 "$REPO_DIR/pinepdf/target/release/pinepdf" "$HOME/.local/bin/pinepdf"
+fi
+
+if [ -f "$REPO_DIR/pinefit/Cargo.toml" ] && command -v cargo >/dev/null 2>&1; then
+  (cd "$REPO_DIR/pinefit" && cargo build --release)
+  sudo install -m 0755 "$REPO_DIR/pinefit/target/release/pinefit" /usr/local/bin/pinefit
+  mkdir -p "$HOME/.local/bin"
+  install -m 0755 "$REPO_DIR/pinefit/target/release/pinefit" "$HOME/.local/bin/pinefit"
+fi
+
 sudo tee /usr/local/bin/pinedoctor > /dev/null << EOF
 #!/usr/bin/env bash
 export PYTHONPATH="$REPO_DIR\${PYTHONPATH:+:\$PYTHONPATH}"
@@ -127,6 +141,8 @@ install -m 0644 "$REPO_DIR/pinewhatsapp/packaging/org.pinephone.PineWhatsApp.des
 install -m 0644 "$REPO_DIR/pinebrowse/packaging/org.pinephone.PineBrowse.desktop" "$APP_DIR/"
 install -m 0644 "$REPO_DIR/pinedoctor/packaging/org.pinephone.PineDoctor.desktop" "$APP_DIR/"
 install -m 0644 "$REPO_DIR/pinetrip/packaging/org.pinephone.PineTrip.desktop" "$APP_DIR/"
+install -m 0644 "$REPO_DIR/pinepdf/packaging/org.pinephone.PinePDF.desktop" "$APP_DIR/"
+install -m 0644 "$REPO_DIR/pinefit/packaging/org.pinephone.PineFit.desktop" "$APP_DIR/"
 install -m 0644 "$REPO_DIR/pinecamera/packaging/org.pinephone.PineCamera.svg" "$ICON_DIR/"
 install -m 0644 "$REPO_DIR/pinenav/packaging/org.pinephone.PineNav.svg" "$ICON_DIR/"
 install -m 0644 "$REPO_DIR/pinecloud/packaging/org.pinephone.PineCloud.svg" "$ICON_DIR/"
@@ -140,6 +156,8 @@ install -m 0644 "$REPO_DIR/pinewhatsapp/packaging/org.pinephone.PineWhatsApp.svg
 install -m 0644 "$REPO_DIR/pinebrowse/packaging/org.pinephone.PineBrowse.svg" "$ICON_DIR/"
 install -m 0644 "$REPO_DIR/pinedoctor/packaging/org.pinephone.PineDoctor.svg" "$ICON_DIR/"
 install -m 0644 "$REPO_DIR/pinetrip/packaging/org.pinephone.PineTrip.svg" "$ICON_DIR/"
+install -m 0644 "$REPO_DIR/pinepdf/packaging/org.pinephone.PinePDF.svg" "$ICON_DIR/"
+install -m 0644 "$REPO_DIR/pinefit/packaging/org.pinephone.PineFit.svg" "$ICON_DIR/"
 install -m 0644 "$REPO_DIR/wallpapers/"*.jpg "$WALLPAPER_DIR/"
 
 if command -v gsettings >/dev/null 2>&1; then
@@ -181,6 +199,7 @@ if command -v gio >/dev/null 2>&1; then
   gio mime x-scheme-handler/http org.pinephone.PineBrowse.desktop || true
   gio mime x-scheme-handler/https org.pinephone.PineBrowse.desktop || true
   gio mime text/html org.pinephone.PineBrowse.desktop || true
+  gio mime application/pdf org.pinephone.PinePDF.desktop || true
 fi
 
 # 6. Ensure user-local ~/.local/bin wrappers exist (matches desktop Exec paths)
@@ -199,4 +218,4 @@ exec /usr/bin/python3 -m pinetrip.main "\$@"
 EOF
 chmod 0755 "$HOME/.local/bin/pinetrip"
 
-echo "Done! Launch with 'pinecamera', 'pinenav', 'pinecloud', 'pinetalk', 'pinenet', 'pinetube', 'pineide', 'pinemail', 'pinecal', 'pinewhatsapp', 'pinebrowse', 'pinedoctor', or 'pinetrip' (or via the app grid)."
+echo "Done! Launch with 'pinecamera', 'pinenav', 'pinecloud', 'pinetalk', 'pinenet', 'pinetube', 'pineide', 'pinemail', 'pinecal', 'pinewhatsapp', 'pinebrowse', 'pinedoctor', 'pinetrip', 'pinepdf', or 'pinefit' (or via the app grid)."

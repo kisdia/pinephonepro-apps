@@ -1,0 +1,54 @@
+.pinepdf-viewport {
+    background-color: #101217;
+}
+
+.pinepdf-page-frame {
+    margin: 12px;
+    border-radius: 4px;
+    box-shadow: 0 6px 22px rgba(0, 0, 0, 0.55);
+}
+
+.pinepdf-bottom-bar {
+    padding: 6px 10px;
+    background-color: @headerbar_bg_color;
+    border-top: 1px solid alpha(@window_fg_color, 0.12);
+}
+
+.pinepdf-page-pill {
+    min-height: 36px;
+    padding-left: 14px;
+    padding-right: 14px;
+    font-weight: 700;
+    border-radius: 18px;
+}
+
+.pinepdf-nav-btn {
+    min-width: 44px;
+    min-height: 36px;
+    border-radius: 18px;
+}
+
+.pinepdf-search-bar {
+    padding: 6px 8px;
+    border-bottom: 1px solid alpha(@window_fg_color, 0.12);
+    background-color: @headerbar_bg_color;
+}
+
+.pinepdf-search-count {
+    font-size: 0.85em;
+    opacity: 0.8;
+    min-width: 44px;
+}
+
+.pinepdf-recent-row {
+    padding: 10px 12px;
+}
+
+.pinepdf-recent-title {
+    font-weight: 700;
+}
+
+.pinepdf-recent-sub {
+    font-size: 0.84em;
+    opacity: 0.72;
+}

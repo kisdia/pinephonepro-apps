@@ -1,0 +1,17 @@
+[package]
+name = "pineguard"
+version = "0.1.0"
+edition = "2021"
+description = "Stationary motion-detection security camera in Rust with video + voice recording and keep-awake guard"
+
+[dependencies]
+gtk4 = { version = "0.11", features = ["v4_14"] }
+libadwaita = { version = "0.9", features = ["v1_6"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = 2
+lto = "thin"
+codegen-units = 4
+strip = true

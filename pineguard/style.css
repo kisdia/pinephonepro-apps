@@ -1,0 +1,57 @@
+.pineguard-viewfinder {
+    background-color: #0b0d12;
+    border-radius: 14px;
+    border: 1px solid alpha(@window_fg_color, 0.14);
+}
+
+.pineguard-status-pill {
+    font-weight: 800;
+    font-size: 0.84em;
+    padding: 5px 12px;
+    border-radius: 99px;
+    background-color: alpha(@window_fg_color, 0.12);
+}
+
+.pineguard-armed {
+    background-color: rgba(46, 204, 113, 0.22);
+    color: #7ef7b1;
+}
+
+.pineguard-warmup {
+    background-color: rgba(245, 176, 65, 0.24);
+    color: #ffd37d;
+}
+
+.pineguard-rec {
+    background-color: rgba(224, 27, 36, 0.30);
+    color: #ff9a9e;
+}
+
+.pineguard-meter {
+    min-height: 6px;
+}
+
+.pineguard-meter trough {
+    min-height: 6px;
+    border-radius: 99px;
+}
+
+.pineguard-meter progress {
+    min-height: 6px;
+    border-radius: 99px;
+    background-color: #2ec27e;
+}
+
+.pineguard-stealth-box {
+    background-color: #050608;
+    border-radius: 14px;
+    padding: 28px 16px;
+}
+
+.pineguard-quick-btn {
+    min-width: 0;
+    min-height: 36px;
+    padding-left: 6px;
+    padding-right: 6px;
+    font-size: 0.90em;
+}

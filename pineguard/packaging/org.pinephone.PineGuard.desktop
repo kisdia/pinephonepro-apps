@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=PineGuard
+GenericName=Security Camera
+Comment=Stationary motion-detection security camera recording video and voice audio
+Exec=/usr/local/bin/pineguard
+Icon=org.pinephone.PineGuard
+Terminal=false
+Categories=AudioVideo;Video;Utility;
+Keywords=security;camera;motion;surveillance;recorder;pinephone;
+StartupNotify=true
+X-Purism-FormFactor=Workstation;Mobile;

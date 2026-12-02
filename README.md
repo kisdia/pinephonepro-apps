@@ -18,6 +18,13 @@ Native, mobile-first GTK4 + Libadwaita applications tailored for the **PinePhone
     <td align="center"><img src="screenshots/pinetube-browse.png" alt="PineTube Explore" width="210" /><br /><sub><b>PineTube Explore</b></sub></td>
     <td align="center"><img src="screenshots/pinetube-player.png" alt="PineTube 720p HW Player" width="210" /><br /><sub><b>PineTube 720p HW Player</b></sub></td>
     <td align="center"><img src="screenshots/pineide.png" alt="PineIDE Mobile AI IDE" width="210" /><br /><sub><b>PineIDE Mobile AI IDE</b></sub></td>
+    <td align="center"><img src="screenshots/pinefit.jpg" alt="PineFit Anime Coach" width="210" /><br /><sub><b>PineFit Anime Coach</b></sub></td>
+  </tr>
+</table>
+
+<table>
+  <tr>
+    <td align="center"><img src="screenshots/pineguard.jpg" alt="PineGuard Security Cam" width="210" /><br /><sub><b>PineGuard Security Cam</b></sub></td>
   </tr>
 </table>
 
@@ -111,6 +118,16 @@ Lightweight mobile-first GTK4 + Libadwaita + WebKitGTK 6.0 Trip.com travel clien
 - **Mobile Travel Navigation**: Android Mobile UA, automatic preservation of regional `*.trip.com` hosts (`uk.trip.com`, etc.), compact bottom quick-jump bar (`Home`, `Hotels`, `Flights`, `Trains`), full-screen toggle, zoom persistence, and persistent SQLite cookies/credentials
 - **RK3399 Resource Tuning & Privacy**: `DOCUMENT_VIEWER` cache model, `MemoryPressureSettings` (384 MB limit), WebRTC/media-stream disabled, static CSS-only hiding of mobile app-download banners (zero JS observer loops or background timers), native app-store deep-link blocking (`ctripglobal://`, `trip://`, `tripcom.go.link`), geolocation permission prompts, and `~/Downloads/` itinerary/boarding-pass downloads
 
+### 15. PineFit (`org.pinephone.PineFit`)
+Native Rust GTK4 + Libadwaita mobile workout & habit coach tailored for the `360×680` PinePhone Pro display:
+- **Customizable Sessions**: configurable intensity, workout duration, sessions per day and days per week, indoors (standing/mat) or outdoors (walk/run/interval), plus optional equipment (`weights`, `elastic`)
+- **Anime Coach, TTS & Music**: procedural vector anime exercise illustrations, PipeWire offline Piper voice cues switching between exercises, heavy-bass 124 BPM workout synth beat or background music folder playback, weekly schedule & reminders, and gradual XP/stars/ranks/achievements progression
+
+### 16. PineGuard (`org.pinephone.PineGuard`)
+Native Rust GTK4 + Libadwaita + GStreamer stationary security camera application for PinePhone Pro:
+- **Motion Detection & Capture**: AE-compensated motion detector with configurable **Motion Trigger (%)** threshold (`1%–80%`), pixel sensitivity (`Low`/`Medium`/`High`), bounding-box overlay, rear/front camera switch, stealth dim screen, wake lock, and automatic H.264/AAC `.mp4` video + microphone voice recording with clip retention pruning
+- **Arm Delay & Alerts**: configurable `0–120s` arm delay countdown, desktop notifications, optional spoken Piper TTS deterrent, and optional ModemManager (`mmcli`) SMS text alerts with rate-limiting cooldown and test SMS trigger
+
 ## Documentation, Proposals & Kernel Patches
 
 - **Changelog**: [`CHANGELOG.md`](CHANGELOG.md) — detailed log of recent app, game, UI, and shell additions.
@@ -140,4 +157,4 @@ chmod +x install.sh
 ./install.sh
 ```
 
-Then launch `PineCamera`, `PineNav`, `Nextcloud`, `Nextcloud Talk`, `VPN & Hotspot`, `PineTube`, `PineIDE`, `PineMail`, `PineCal`, `PineWhatsApp`, `PineBrowse`, `PineDoctor`, or `Trip.com` from Phosh or via CLI (`pinecamera`, `pinenav`, `pinecloud`, `pinetalk`, `pinenet`, `pinetube`, `pineide`, `pinemail`, `pinecal`, `pinewhatsapp`, `pinebrowse`, `pinedoctor`, `pinetrip`). See [`DEPLOYMENT.md`](DEPLOYMENT.md) for a full new-phone walkthrough.
+Then launch `PineCamera`, `PineNav`, `Nextcloud`, `Nextcloud Talk`, `VPN & Hotspot`, `PineTube`, `PineIDE`, `PineMail`, `PineCal`, `PineWhatsApp`, `PineBrowse`, `PineDoctor`, `Trip.com`, `PineFit`, or `PineGuard` from Phosh or via CLI (`pinecamera`, `pinenav`, `pinecloud`, `pinetalk`, `pinenet`, `pinetube`, `pineide`, `pinemail`, `pinecal`, `pinewhatsapp`, `pinebrowse`, `pinedoctor`, `pinetrip`, `pinefit`, `pineguard`). See [`DEPLOYMENT.md`](DEPLOYMENT.md) for a full new-phone walkthrough.

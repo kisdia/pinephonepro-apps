@@ -39,7 +39,16 @@ from .hardware import (
     play_shutter_sound,
     resolution_label,
 )
-from .pipeline import PICTURES_DIR, VIDEOS_DIR, CameraPipeline
+from .pipeline import (
+    PICTURES_DIR,
+    VIDEOS_DIR,
+    CameraPipeline,
+    get_sd_mount_dir,
+    is_sd_card_available,
+    load_camera_config,
+    resolve_media_dirs,
+    save_camera_config,
+)
 from .qr import QRScanner, extract_web_url
 
 
@@ -112,15 +121,26 @@ class GalleryDialog(Adw.Dialog):
 
     @staticmethod
     def _collect_media() -> list[str]:
-        files: list[str] = []
-        for folder, exts in [
+        roots: list[tuple[str, tuple[str, ...]]] = [
             (PICTURES_DIR, (".jpg", ".jpeg", ".png")),
             (VIDEOS_DIR, (".mp4", ".mkv", ".webm")),
-        ]:
+        ]
+        if is_sd_card_available():
+            sd_root = get_sd_mount_dir()
+            roots.extend([
+                (os.path.join(sd_root, "Pictures", "Camera"), (".jpg", ".jpeg", ".png")),
+                (os.path.join(sd_root, "Videos", "Camera"), (".mp4", ".mkv", ".webm")),
+            ])
+        seen: set[str] = set()
+        files: list[str] = []
+        for folder, exts in roots:
             if os.path.isdir(folder):
                 for name in os.listdir(folder):
                     if name.lower().endswith(exts):
-                        files.append(os.path.join(folder, name))
+                        full = os.path.join(folder, name)
+                        if full not in seen:
+                            seen.add(full)
+                            files.append(full)
         files.sort(key=lambda p: os.path.getmtime(p), reverse=True)
         return files
 
@@ -251,6 +271,9 @@ class CameraWindow(Adw.ApplicationWindow):
         self.mic_enabled = True
         self.mirror_saved_front = False
         self.content_fit_cover = True
+        self._config = load_camera_config()
+        self.storage_location = self._config.get("storage", "internal")
+        self._updating_storage_ui = False
 
         self._countdown_active = False
         self._capture_busy = False
@@ -728,6 +751,17 @@ class CameraWindow(Adw.ApplicationWindow):
         qr_row.append(self.calib_check)
         qr_row.append(self.qr_auto_open_check)
         panel.append(qr_row)
+
+        storage_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        storage_row.append(Gtk.Label(label="Storage", xalign=0, hexpand=True))
+        storage_model = Gtk.StringList.new(["Internal", "SD Card"])
+        self.storage_dropdown = Gtk.DropDown(model=storage_model)
+        self.storage_dropdown.set_selected(
+            1 if self.storage_location == "sd" and is_sd_card_available() else 0
+        )
+        self.storage_dropdown.connect("notify::selected", self._on_storage_changed)
+        storage_row.append(self.storage_dropdown)
+        panel.append(storage_row)
 
         return panel
 
@@ -1544,6 +1578,27 @@ class CameraWindow(Adw.ApplicationWindow):
 
         self._countdown_timer_id = GLib.timeout_add(1000, _tick)
 
+    def _on_storage_changed(self, dropdown: Gtk.DropDown, _pspec) -> None:
+        if self._updating_storage_ui:
+            return
+        want_sd = dropdown.get_selected() == 1
+        if want_sd and not is_sd_card_available():
+            self._updating_storage_ui = True
+            dropdown.set_selected(0)
+            self._updating_storage_ui = False
+            self.storage_location = "internal"
+            self._config["storage"] = "internal"
+            save_camera_config(self._config)
+            self._show_toast("SD card not mounted at /media/sd")
+            return
+        self.storage_location = "sd" if want_sd else "internal"
+        self._config["storage"] = self.storage_location
+        save_camera_config(self._config)
+        self.refresh_thumbnail()
+        self._show_toast(
+            "Saving photos & videos to SD card" if want_sd else "Saving to Internal storage"
+        )
+
     def _take_photo(self) -> None:
         self._capture_busy = True
         if self.shutter_sound_enabled:
@@ -1557,10 +1612,14 @@ class CameraWindow(Adw.ApplicationWindow):
         flash_mode = self.flash_mode
         mirror_saved = self.mirror_saved_front
         gps_fix = self.location.get_fix() if self.gps_enabled else None
+        pic_dir, _vid_dir, using_sd = resolve_media_dirs(self.storage_location)
+        if self.storage_location == "sd" and not using_sd:
+            self._show_toast("SD card unavailable — saving to Internal")
 
         def _worker() -> None:
             try:
                 path = self.pipeline.capture_photo(
+                    output_dir=pic_dir,
                     flash_mode=flash_mode,
                     mirror_saved_front=mirror_saved,
                     gps_fix=gps_fix,
@@ -1575,7 +1634,8 @@ class CameraWindow(Adw.ApplicationWindow):
         self._capture_busy = False
         self.refresh_thumbnail()
         note = f" · {self.pipeline.last_capture_note}" if self.pipeline.last_capture_note else ""
-        self._show_toast(f"Saved {os.path.basename(path)}{note}")
+        sd_tag = " (SD)" if is_sd_card_available() and path.startswith(get_sd_mount_dir()) else ""
+        self._show_toast(f"Saved {os.path.basename(path)}{sd_tag}{note}")
 
     def _on_photo_error(self, err: str) -> None:
         self._capture_busy = False
@@ -1588,7 +1648,10 @@ class CameraWindow(Adw.ApplicationWindow):
         self.rot_dropdown.set_sensitive(False)
         self.orient_btn.set_sensitive(False)
         try:
-            self.pipeline.start_recording(with_audio=self.mic_enabled)
+            _pic_dir, vid_dir, using_sd = resolve_media_dirs(self.storage_location)
+            if self.storage_location == "sd" and not using_sd:
+                self._show_toast("SD card unavailable — saving to Internal")
+            self.pipeline.start_recording(output_dir=vid_dir, with_audio=self.mic_enabled)
             self.shutter_inner.remove_css_class("shutter-inner-video")
             self.shutter_inner.add_css_class("shutter-inner-recording")
             self._rec_start_time = time.monotonic()
@@ -1635,7 +1698,12 @@ class CameraWindow(Adw.ApplicationWindow):
         self.orient_btn.set_sensitive(True)
         self.refresh_thumbnail()
         if out_path:
-            self._show_toast(f"Saved {os.path.basename(out_path)}")
+            sd_tag = (
+                " (SD)"
+                if is_sd_card_available() and out_path.startswith(get_sd_mount_dir())
+                else ""
+            )
+            self._show_toast(f"Saved {os.path.basename(out_path)}{sd_tag}")
 
     def _poll_qr_scan(self) -> bool:
         if (
@@ -1722,12 +1790,19 @@ class CameraWindow(Adw.ApplicationWindow):
         """Load the latest captured thumbnail in a background thread to keep preview smooth."""
 
         def _load() -> None:
-            latest_pic = None
-            latest_mtime = -1.0
-            for folder, exts in [
+            roots: list[tuple[str, tuple[str, ...]]] = [
                 (PICTURES_DIR, (".jpg", ".jpeg", ".png")),
                 (VIDEOS_DIR, (".mp4", ".mkv", ".webm")),
-            ]:
+            ]
+            if is_sd_card_available():
+                sd_root = get_sd_mount_dir()
+                roots.extend([
+                    (os.path.join(sd_root, "Pictures", "Camera"), (".jpg", ".jpeg", ".png")),
+                    (os.path.join(sd_root, "Videos", "Camera"), (".mp4", ".mkv", ".webm")),
+                ])
+            latest_pic = None
+            latest_mtime = -1.0
+            for folder, exts in roots:
                 if os.path.isdir(folder):
                     for name in os.listdir(folder):
                         if name.lower().endswith(exts):

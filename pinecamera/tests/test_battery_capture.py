@@ -424,6 +424,44 @@ class SavedOrientationTests(unittest.TestCase):
         pipe._stream_image_orientation = "rotate-180"
         self.assertEqual(pipe.get_display_image_orientation(cam), "rotate-180")
 
+    def test_sd_storage_resolution_and_config_roundtrip(self) -> None:
+        from pinecamera.pipeline import (
+            PICTURES_DIR,
+            VIDEOS_DIR,
+            load_camera_config,
+            resolve_media_dirs,
+            save_camera_config,
+        )
+
+        with tempfile.TemporaryDirectory() as tmpd:
+            sd_root = os.path.join(tmpd, "sd")
+            os.makedirs(sd_root, exist_ok=True)
+            cfg_dir = os.path.join(tmpd, "cfg")
+            with mock.patch.dict(
+                os.environ,
+                {"PINECAMERA_CONFIG_DIR": cfg_dir, "PINECAMERA_SD_DIR": sd_root},
+            ):
+                p_int, v_int, using_int = resolve_media_dirs("internal")
+                self.assertEqual((p_int, v_int, using_int), (PICTURES_DIR, VIDEOS_DIR, False))
+
+                p_sd, v_sd, using_sd = resolve_media_dirs("sd")
+                self.assertEqual(
+                    (p_sd, v_sd, using_sd),
+                    (
+                        os.path.join(sd_root, "Pictures", "Camera"),
+                        os.path.join(sd_root, "Videos", "Camera"),
+                        True,
+                    ),
+                )
+
+                save_camera_config({"storage": "sd"})
+                self.assertEqual(load_camera_config()["storage"], "sd")
+
+            p_miss, v_miss, using_miss = resolve_media_dirs(
+                "sd", sd_root=os.path.join(tmpd, "missing_sd")
+            )
+            self.assertEqual((p_miss, v_miss, using_miss), (PICTURES_DIR, VIDEOS_DIR, False))
+
 
 if __name__ == "__main__":
     unittest.main()

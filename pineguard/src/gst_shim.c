@@ -176,3 +176,92 @@ void pineguard_gst_stop(PineGuardGstPipeline *pg, int32_t send_eos) {
     }
     g_free(pg);
 }
+
+int32_t pineguard_gst_capture_jpeg(
+    const char *pipeline_desc,
+    const char *out_path,
+    int32_t skip_frames,
+    char **out_err
+) {
+    if (out_err) {
+        *out_err = NULL;
+    }
+    pineguard_gst_init();
+
+    GError *err = NULL;
+    GstElement *pipe = gst_parse_launch(pipeline_desc, &err);
+    if (!pipe) {
+        if (out_err) {
+            *out_err = g_strdup(err ? err->message : "gst_parse_launch failed");
+        }
+        g_clear_error(&err);
+        return 0;
+    }
+    if (err) {
+        g_clear_error(&err);
+    }
+
+    GstElement *sink = gst_bin_get_by_name(GST_BIN(pipe), "jsink");
+    if (!sink || !GST_IS_APP_SINK(sink)) {
+        if (sink) {
+            gst_object_unref(sink);
+        }
+        gst_element_set_state(pipe, GST_STATE_NULL);
+        gst_object_unref(pipe);
+        if (out_err) {
+            *out_err = g_strdup("Timelapse pipeline missing appsink 'jsink'");
+        }
+        return 0;
+    }
+
+    if (gst_element_set_state(pipe, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE) {
+        gst_object_unref(sink);
+        gst_element_set_state(pipe, GST_STATE_NULL);
+        gst_object_unref(pipe);
+        if (out_err) {
+            *out_err = g_strdup("Failed to start timelapse capture pipeline");
+        }
+        return 0;
+    }
+
+    int32_t total = skip_frames >= 0 ? skip_frames + 1 : 1;
+    GstSample *kept = NULL;
+    for (int32_t i = 0; i < total; i++) {
+        GstSample *s = gst_app_sink_try_pull_sample(GST_APP_SINK(sink), 5 * GST_SECOND);
+        if (!s) {
+            break;
+        }
+        if (kept) {
+            gst_sample_unref(kept);
+        }
+        kept = s;
+    }
+
+    int32_t ok = 0;
+    if (kept) {
+        GstBuffer *buf = gst_sample_get_buffer(kept);
+        GstMapInfo map;
+        if (buf && gst_buffer_map(buf, &map, GST_MAP_READ)) {
+            GError *io_err = NULL;
+            if (g_file_set_contents(out_path, (const gchar *)map.data, (gssize)map.size, &io_err)) {
+                ok = 1;
+            } else {
+                if (out_err) {
+                    *out_err = g_strdup(io_err ? io_err->message : "Failed writing JPEG");
+                }
+                g_clear_error(&io_err);
+            }
+            gst_buffer_unmap(buf, &map);
+        } else if (out_err) {
+            *out_err = g_strdup("Failed mapping JPEG sample buffer");
+        }
+        gst_sample_unref(kept);
+    } else if (out_err) {
+        *out_err = g_strdup("Timed out waiting for timelapse camera frame");
+    }
+
+    gst_element_set_state(pipe, GST_STATE_NULL);
+    gst_object_unref(sink);
+    gst_object_unref(pipe);
+    return ok;
+}

@@ -38,6 +38,72 @@ Gst.init(None)
 
 PICTURES_DIR = "/home/mobian/Pictures/Camera"
 VIDEOS_DIR = "/home/mobian/Videos/Camera"
+SD_MOUNT_DIR = "/media/sd"
+
+
+def get_sd_mount_dir() -> str:
+    """Return configured SD card mount root."""
+    over = os.environ.get("PINECAMERA_SD_DIR", "").strip()
+    return over if over else SD_MOUNT_DIR
+
+
+def is_sd_card_available(sd_root: Optional[str] = None) -> bool:
+    """Return True when the SD card mount is mounted and writable."""
+    if sd_root:
+        return os.path.isdir(sd_root) and os.access(sd_root, os.W_OK)
+    env_over = os.environ.get("PINECAMERA_SD_DIR", "").strip()
+    if env_over:
+        return os.path.isdir(env_over) and os.access(env_over, os.W_OK)
+    return os.path.ismount(SD_MOUNT_DIR) and os.path.isdir(SD_MOUNT_DIR) and os.access(SD_MOUNT_DIR, os.W_OK)
+
+
+def resolve_media_dirs(storage: str = "internal", sd_root: Optional[str] = None) -> tuple[str, str, bool]:
+    """Return `(pictures_dir, videos_dir, using_sd)` based on selected storage."""
+    if storage == "sd" and is_sd_card_available(sd_root):
+        root = sd_root or get_sd_mount_dir()
+        return (
+            os.path.join(root, "Pictures", "Camera"),
+            os.path.join(root, "Videos", "Camera"),
+            True,
+        )
+    return (PICTURES_DIR, VIDEOS_DIR, False)
+
+
+def get_config_path() -> str:
+    """Return path to PineCamera's JSON configuration file."""
+    over = os.environ.get("PINECAMERA_CONFIG_DIR", "").strip()
+    if over:
+        return os.path.join(over, "config.json")
+    xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    base = xdg if xdg else os.path.join(os.path.expanduser("~"), ".config")
+    return os.path.join(base, "pinecamera", "config.json")
+
+
+def load_camera_config() -> dict:
+    """Load persisted PineCamera settings safely."""
+    path = get_config_path()
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            data = {}
+    except Exception:
+        data = {}
+    storage = data.get("storage", "internal")
+    if storage not in ("internal", "sd"):
+        storage = "internal"
+    return {"storage": storage}
+
+
+def save_camera_config(cfg: dict) -> None:
+    """Persist PineCamera settings atomically."""
+    path = get_config_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    payload = {"storage": "sd" if cfg.get("storage") == "sd" else "internal"}
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=2)
+    os.replace(tmp, path)
 
 ROTATING_FLIPS = {
     "clockwise",

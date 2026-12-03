@@ -36,7 +36,7 @@ Fast, zero-freeze camera application built around PipeWire + `libcamera` + `gtk4
 - On-demand full-resolution Sony IMX258 capture up to **`4208×3120` (13MP)** (probing native `libcamerasrc` with multi-frame super-resolution `2104×1560` burst fallback) and **`2104×1560` native** alongside fast `pipewiresrc` stills with 10-frame AWB/AGC warmup
 - Hardware LED flash (`off` / `on` / `torch`) and latency-aware 3-stage Tenengrad+Laplacian `dw9714` autofocus with **Close-Up presets** (`Auto`, `Macro`, `Documents`) + manual focus slider
 - **Pro Controls**: White Balance presets (`Auto`, `Daylight`, `Cloudy`, `Shade`, `Tungsten`, `Fluorescent`), Exposure (`Auto` `-2.0..+2.0 EV` + soft-knee highlight roll-off; `Manual` rear Shutter & ISO), and toggleable **ColorChecker-calibrated 3×3 CCMs** for both **rear `imx258` and front `ov8858`** (`color_calib.py`)
-- Video recording with optional microphone audio (`MP4`), live QR/barcode scanner (`libzbar`), rule-of-thirds / crosshair grid, self-timer, zoom, and automatic GeoClue2 / ModemManager GPS EXIF geo-tagging
+- Video recording with optional microphone audio (`MP4`), live QR/barcode scanner (`libzbar`), rule-of-thirds / crosshair grid, self-timer, zoom, automatic GeoClue2 / ModemManager GPS EXIF geo-tagging, and selectable Internal or **SD Card (`/media/sd`)** photo/video storage
 - Responsive portrait (`360x720`) and landscape (`720x360`) layouts with proper rear/front orientation handling
 
 ### 2. PineNav (`org.pinephone.PineNav`)
@@ -125,7 +125,8 @@ Native Rust GTK4 + Libadwaita mobile workout & habit coach tailored for the `360
 
 ### 16. PineGuard (`org.pinephone.PineGuard`)
 Native Rust GTK4 + Libadwaita + GStreamer stationary security camera application for PinePhone Pro:
-- **Motion Detection & Capture**: AE-compensated motion detector with configurable **Motion Trigger (%)** threshold (`1%–80%`), pixel sensitivity (`Low`/`Medium`/`High`), bounding-box overlay, rear/front camera switch, stealth dim screen, wake lock, and automatic H.264/AAC `.mp4` video + microphone voice recording with clip retention pruning
+- **Motion Detection & Capture**: AE-compensated motion detector with configurable **Motion Trigger (%)** threshold (`1%–80%`), pixel sensitivity (`Low`/`Medium`/`High`), bounding-box overlay, rear/front camera switch, stealth dim screen, wake lock, selectable Internal or **SD Card (`/media/sd`)** save location, and automatic H.264/AAC `.mp4` video + microphone voice recording with clip retention pruning
+- **Timelapse Photography**: configurable automatic interval (`1–120 min`) and total duration (`0–72 hours`, or `0` to run until stopped) saving timestamped JPEG/PNG snapshots alongside security clips
 - **Arm Delay & Alerts**: configurable `0–120s` arm delay countdown, desktop notifications, optional spoken Piper TTS deterrent, and optional ModemManager (`mmcli`) SMS text alerts with rate-limiting cooldown and test SMS trigger
 
 ## Documentation, Proposals & Kernel Patches

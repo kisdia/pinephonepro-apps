@@ -4,18 +4,20 @@ use adw::prelude::*;
 use gtk4::{gdk, gio, glib, pango};
 use libadwaita as adw;
 use std::cell::RefCell;
+use std::env;
 use std::fs;
 use std::process::{Command, Stdio};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::camera::{
     clear_camera_event_handler, send_sms_alert, set_camera_event_handler, CameraController,
     CameraEvent, LiveFrame,
 };
 use crate::config::{
-    get_videos_dir, list_saved_clips, load_config, sanitize_phone_number, save_config,
-    CameraFacing, PineGuardConfig, Sensitivity,
+    get_videos_dir_for, list_saved_media_for, load_config, new_timelapse_photo_path_for,
+    sanitize_phone_number, save_config, sd_card_mount_path, CameraFacing, PineGuardConfig,
+    Sensitivity, StorageLocation,
 };
 use crate::motion::MotionBBox;
 use crate::wakelock::WakeLock;
@@ -38,6 +40,8 @@ struct PineGuardInner {
     flip_btn: gtk4::Button,
     stealth_btn: gtk4::ToggleButton,
     rec_btn: gtk4::Button,
+    timelapse_btn: gtk4::Button,
+    timelapse_lbl: gtk4::Label,
     last_clip_lbl: gtk4::Label,
 
     // Clips tab widgets
@@ -55,6 +59,9 @@ struct PineGuardInner {
     max_clip_row: adw::SpinRow,
     wake_row: adw::SwitchRow,
     max_clips_row: adw::SpinRow,
+    storage_row: adw::ComboRow,
+    tl_interval_row: adw::SpinRow,
+    tl_duration_row: adw::SpinRow,
     notify_row: adw::SwitchRow,
     voice_alert_row: adw::SwitchRow,
     sms_switch: adw::SwitchRow,
@@ -68,9 +75,16 @@ struct PineGuardInner {
     armed: bool,
     arm_countdown_left: u16,
     arm_timer_id: Option<glib::SourceId>,
+    timelapse_active: bool,
+    timelapse_photos: u32,
+    timelapse_interval: Duration,
+    timelapse_next_shot_at: Option<Instant>,
+    timelapse_end_at: Option<Instant>,
+    timelapse_timer_id: Option<glib::SourceId>,
     recording: bool,
     stealth_dim: bool,
     latest_bbox: Option<MotionBBox>,
+    latest_texture: Option<gdk::MemoryTexture>,
     latest_recording: bool,
     latest_armed: bool,
     saved_events: u32,
@@ -189,6 +203,19 @@ impl PineGuardState {
         quick_row.append(&stealth_btn);
         quick_row.append(&rec_btn);
         mon_box.append(&quick_row);
+
+        let timelapse_btn = gtk4::Button::with_label("Start Timelapse");
+        timelapse_btn.add_css_class("pill");
+        timelapse_btn.set_halign(gtk4::Align::Center);
+        mon_box.append(&timelapse_btn);
+
+        let timelapse_lbl = gtk4::Label::new(None);
+        timelapse_lbl.set_wrap(true);
+        timelapse_lbl.set_wrap_mode(pango::WrapMode::WordChar);
+        timelapse_lbl.set_justify(gtk4::Justification::Center);
+        timelapse_lbl.add_css_class("dim-label");
+        timelapse_lbl.set_visible(false);
+        mon_box.append(&timelapse_lbl);
 
         let last_clip_lbl = gtk4::Label::new(Some("Stationary mode · MP4 video + AAC mic voice"));
         last_clip_lbl.set_wrap(true);
@@ -334,7 +361,40 @@ impl PineGuardState {
         max_clips_row.set_value(config.max_clips as f64);
         grp_rec.add(&max_clips_row);
 
+        let storage_model = gtk4::StringList::new(&["Internal", "SD Card (/media/sd)"]);
+        let storage_selected = if config.storage == StorageLocation::SdCard && sd_card_mount_path().is_some() {
+            1
+        } else {
+            0
+        };
+        let storage_row = adw::ComboRow::builder()
+            .title("Save Location")
+            .subtitle("Store videos &amp; photos on SD")
+            .model(&storage_model)
+            .selected(storage_selected)
+            .build();
+        grp_rec.add(&storage_row);
+
         set_box.append(&grp_rec);
+
+        let grp_tl = adw::PreferencesGroup::new();
+        grp_tl.set_title("Timelapse Photos");
+
+        let tl_interval_row = adw::SpinRow::with_range(1.0, 120.0, 1.0);
+        tl_interval_row.set_title("Interval (min)");
+        tl_interval_row.set_subtitle("Take photo every X minutes");
+        tl_interval_row.set_digits(0);
+        tl_interval_row.set_value(f64::from(config.timelapse_interval_mins));
+        grp_tl.add(&tl_interval_row);
+
+        let tl_duration_row = adw::SpinRow::with_range(0.0, 72.0, 1.0);
+        tl_duration_row.set_title("Duration (hours)");
+        tl_duration_row.set_subtitle("0 = run until stopped");
+        tl_duration_row.set_digits(0);
+        tl_duration_row.set_value(f64::from(config.timelapse_duration_hours));
+        grp_tl.add(&tl_duration_row);
+
+        set_box.append(&grp_tl);
 
         let grp_sms = adw::PreferencesGroup::new();
         grp_sms.set_title("SMS Text Alerts");
@@ -395,6 +455,8 @@ impl PineGuardState {
                 flip_btn,
                 stealth_btn,
                 rec_btn,
+                timelapse_btn,
+                timelapse_lbl,
                 last_clip_lbl,
                 clips_summary_lbl,
                 clips_empty_lbl,
@@ -408,6 +470,9 @@ impl PineGuardState {
                 max_clip_row,
                 wake_row,
                 max_clips_row,
+                storage_row,
+                tl_interval_row,
+                tl_duration_row,
                 notify_row,
                 voice_alert_row,
                 sms_switch,
@@ -419,9 +484,16 @@ impl PineGuardState {
                 armed: false,
                 arm_countdown_left: 0,
                 arm_timer_id: None,
+                timelapse_active: false,
+                timelapse_photos: 0,
+                timelapse_interval: Duration::from_secs(300),
+                timelapse_next_shot_at: None,
+                timelapse_end_at: None,
+                timelapse_timer_id: None,
                 recording: false,
                 stealth_dim: false,
                 latest_bbox: None,
+                latest_texture: None,
                 latest_recording: false,
                 latest_armed: false,
                 saved_events: 0,
@@ -448,7 +520,11 @@ impl PineGuardState {
             if let Some(id) = inner.arm_timer_id.take() {
                 id.remove();
             }
+            if let Some(id) = inner.timelapse_timer_id.take() {
+                id.remove();
+            }
             inner.arm_countdown_left = 0;
+            inner.timelapse_active = false;
             inner.wakelock.release();
             inner.controller.shutdown();
             inner.window.clone()
@@ -467,6 +543,7 @@ impl PineGuardState {
             flip_btn,
             stealth_btn,
             rec_btn,
+            timelapse_btn,
             facing_row,
             sens_row,
             motion_pct_row,
@@ -476,6 +553,9 @@ impl PineGuardState {
             max_clip_row,
             wake_row,
             max_clips_row,
+            storage_row,
+            tl_interval_row,
+            tl_duration_row,
             notify_row,
             voice_alert_row,
             sms_switch,
@@ -490,6 +570,7 @@ impl PineGuardState {
                 inner.flip_btn.clone(),
                 inner.stealth_btn.clone(),
                 inner.rec_btn.clone(),
+                inner.timelapse_btn.clone(),
                 inner.facing_row.clone(),
                 inner.sens_row.clone(),
                 inner.motion_pct_row.clone(),
@@ -499,6 +580,9 @@ impl PineGuardState {
                 inner.max_clip_row.clone(),
                 inner.wake_row.clone(),
                 inner.max_clips_row.clone(),
+                inner.storage_row.clone(),
+                inner.tl_interval_row.clone(),
+                inner.tl_duration_row.clone(),
                 inner.notify_row.clone(),
                 inner.voice_alert_row.clone(),
                 inner.sms_switch.clone(),
@@ -576,6 +660,9 @@ impl PineGuardState {
         rec_btn.connect_clicked(move |_| {
             s.inner.borrow().controller.toggle_manual_record();
         });
+
+        let s = self.clone();
+        timelapse_btn.connect_clicked(move |_| s.toggle_timelapse());
 
         let s = self.clone();
         clear_clips_btn.connect_clicked(move |_| s.confirm_clear_all());
@@ -660,7 +747,46 @@ impl PineGuardState {
         bind_spin_u16!(arm_delay_row, arm_delay_secs);
         bind_spin_u16!(post_secs_row, post_motion_secs);
         bind_spin_u16!(max_clip_row, max_clip_secs);
+        bind_spin_u16!(tl_interval_row, timelapse_interval_mins);
+        bind_spin_u16!(tl_duration_row, timelapse_duration_hours);
         bind_spin_u16!(sms_cooldown_row, sms_cooldown_secs);
+
+        let s = self.clone();
+        storage_row.connect_selected_notify(move |r| {
+            if s.inner.borrow().updating_ui {
+                return;
+            }
+            let want_sd = StorageLocation::from_index(r.selected()) == StorageLocation::SdCard;
+            if want_sd && sd_card_mount_path().is_none() {
+                let row_c = {
+                    let mut inner = s.inner.borrow_mut();
+                    inner.updating_ui = true;
+                    inner.config.storage = StorageLocation::Internal;
+                    let cfg = inner.config.clone();
+                    let _ = save_config(&cfg);
+                    inner.controller.update_config(&cfg);
+                    inner.storage_row.clone()
+                };
+                row_c.set_selected(0);
+                s.inner.borrow_mut().updating_ui = false;
+                s.show_toast("SD card not mounted at /media/sd");
+                return;
+            }
+            let next_storage = StorageLocation::from_index(r.selected());
+            {
+                let mut inner = s.inner.borrow_mut();
+                inner.config.storage = next_storage;
+                let cfg = inner.config.clone();
+                let _ = save_config(&cfg);
+                inner.controller.update_config(&cfg);
+            }
+            s.refresh_clips_list();
+            s.show_toast(if next_storage == StorageLocation::SdCard {
+                "Saving clips & photos to SD card"
+            } else {
+                "Saving clips & photos to Internal storage"
+            });
+        });
 
         let s = self.clone();
         max_clips_row.connect_value_notify(move |r| {
@@ -719,11 +845,199 @@ impl PineGuardState {
             if let Some(id) = inner.arm_timer_id.take() {
                 id.remove();
             }
+            if let Some(id) = inner.timelapse_timer_id.take() {
+                id.remove();
+            }
             inner.arm_countdown_left = 0;
+            inner.timelapse_active = false;
             inner.wakelock.release();
             inner.controller.shutdown();
             glib::Propagation::Proceed
         });
+    }
+
+    fn toggle_timelapse(&self) {
+        let active = self.inner.borrow().timelapse_active;
+        if active {
+            self.stop_timelapse(false);
+        } else {
+            self.start_timelapse();
+        }
+    }
+
+    fn trigger_timelapse_shot(&self) {
+        let (recording, tex_opt, storage) = {
+            let inner = self.inner.borrow();
+            (
+                inner.recording,
+                inner.latest_texture.clone(),
+                inner.config.storage,
+            )
+        };
+        if recording {
+            if let Some(tex) = tex_opt {
+                let path = new_timelapse_photo_path_for(storage, "png");
+                if tex.save_to_png(&path).is_ok() {
+                    let (btn, last_lbl, count) = {
+                        let mut inner = self.inner.borrow_mut();
+                        inner.timelapse_photos += 1;
+                        (
+                            inner.timelapse_btn.clone(),
+                            inner.last_clip_lbl.clone(),
+                            inner.timelapse_photos,
+                        )
+                    };
+                    btn.set_label(&format!("Stop Timelapse ({count})"));
+                    let fname = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    last_lbl.set_label(&format!("Timelapse: {fname}"));
+                    self.refresh_clips_list();
+                }
+            }
+            return;
+        }
+        self.inner.borrow().controller.capture_timelapse_photo();
+    }
+
+    fn start_timelapse(&self) {
+        let now = Instant::now();
+        let (interval, duration_hours, tl_btn, tl_lbl) = {
+            let mut inner = self.inner.borrow_mut();
+            if let Some(id) = inner.timelapse_timer_id.take() {
+                id.remove();
+            }
+            let interval_secs = env::var("PINEGUARD_TEST_TL_INTERVAL_SECS")
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+                .filter(|&v| v > 0)
+                .unwrap_or_else(|| u64::from(inner.config.timelapse_interval_mins) * 60);
+            let interval = Duration::from_secs(interval_secs);
+            let duration_hours = inner.config.timelapse_duration_hours;
+            let end_at = if duration_hours == 0 {
+                None
+            } else {
+                Some(now + Duration::from_secs(u64::from(duration_hours) * 3600))
+            };
+            inner.timelapse_active = true;
+            inner.timelapse_photos = 0;
+            inner.timelapse_interval = interval;
+            inner.timelapse_next_shot_at = Some(now + interval);
+            inner.timelapse_end_at = end_at;
+            (
+                interval,
+                duration_hours,
+                inner.timelapse_btn.clone(),
+                inner.timelapse_lbl.clone(),
+            )
+        };
+
+        tl_btn.set_label("Stop Timelapse (0)");
+        tl_btn.add_css_class("destructive-action");
+        tl_lbl.set_visible(true);
+        let rem_str = if duration_hours == 0 {
+            "Until stopped".to_string()
+        } else {
+            format!("{duration_hours}h limit")
+        };
+        let s_m = interval.as_secs() / 60;
+        let s_s = interval.as_secs() % 60;
+        tl_lbl.set_label(&format!("Timelapse: 0 photos · Next {s_m:02}:{s_s:02} · {rem_str}"));
+        self.sync_wakelock();
+        self.trigger_timelapse_shot();
+
+        let s = self.clone();
+        let id = glib::timeout_add_seconds_local(1, move || {
+            let now = Instant::now();
+            let (cleaned, active, shot_due, end_due, photos, next_secs, end_secs, lbl) = {
+                let mut inner = s.inner.borrow_mut();
+                if inner.cleaned_up || !inner.timelapse_active {
+                    inner.timelapse_timer_id = None;
+                    return glib::ControlFlow::Break;
+                }
+                let end_due = inner.timelapse_end_at.is_some_and(|e| now >= e);
+                if end_due {
+                    (
+                        inner.cleaned_up,
+                        inner.timelapse_active,
+                        false,
+                        true,
+                        inner.timelapse_photos,
+                        0u64,
+                        None,
+                        inner.timelapse_lbl.clone(),
+                    )
+                } else {
+                    let shot_due = inner.timelapse_next_shot_at.is_some_and(|n| now >= n);
+                    if shot_due {
+                        inner.timelapse_next_shot_at = Some(now + inner.timelapse_interval);
+                    }
+                    let next_s = inner
+                        .timelapse_next_shot_at
+                        .map(|n| n.saturating_duration_since(now).as_secs())
+                        .unwrap_or(0);
+                    let end_s = inner
+                        .timelapse_end_at
+                        .map(|e| e.saturating_duration_since(now).as_secs());
+                    (
+                        inner.cleaned_up,
+                        inner.timelapse_active,
+                        shot_due,
+                        false,
+                        inner.timelapse_photos,
+                        next_s,
+                        end_s,
+                        inner.timelapse_lbl.clone(),
+                    )
+                }
+            };
+            if cleaned || !active {
+                return glib::ControlFlow::Break;
+            }
+            if end_due {
+                s.stop_timelapse(true);
+                return glib::ControlFlow::Break;
+            }
+            if shot_due {
+                s.trigger_timelapse_shot();
+            }
+            let rem_text = match end_secs {
+                None => "Until stopped".to_string(),
+                Some(sec) => format!("Ends {:02}:{:02}", sec / 3600, (sec % 3600) / 60),
+            };
+            lbl.set_label(&format!(
+                "Timelapse: {photos} photos · Next {:02}:{:02} · {rem_text}",
+                next_secs / 60,
+                next_secs % 60
+            ));
+            glib::ControlFlow::Continue
+        });
+        self.inner.borrow_mut().timelapse_timer_id = Some(id);
+    }
+
+    fn stop_timelapse(&self, completed: bool) {
+        let (tl_btn, tl_lbl, photos) = {
+            let mut inner = self.inner.borrow_mut();
+            if let Some(id) = inner.timelapse_timer_id.take() {
+                id.remove();
+            }
+            inner.timelapse_active = false;
+            inner.timelapse_next_shot_at = None;
+            inner.timelapse_end_at = None;
+            (
+                inner.timelapse_btn.clone(),
+                inner.timelapse_lbl.clone(),
+                inner.timelapse_photos,
+            )
+        };
+        tl_btn.set_label("Start Timelapse");
+        tl_btn.remove_css_class("destructive-action");
+        tl_lbl.set_visible(false);
+        self.sync_wakelock();
+        if completed {
+            self.show_toast(&format!("Timelapse complete ({photos} photos)"));
+        }
     }
 
     fn cancel_arm_countdown(&self) {
@@ -824,8 +1138,11 @@ impl PineGuardState {
 
     fn sync_wakelock(&self) {
         let mut inner = self.inner.borrow_mut();
-        let want_awake =
-            inner.config.keep_awake && (inner.armed || inner.recording || inner.arm_countdown_left > 0);
+        let want_awake = inner.config.keep_awake
+            && (inner.armed
+                || inner.recording
+                || inner.arm_countdown_left > 0
+                || inner.timelapse_active);
         let win = inner.window.clone();
         if want_awake {
             inner.wakelock.acquire(&win);
@@ -876,6 +1193,28 @@ impl PineGuardState {
                     self.show_toast(&format!("Saved {fname}"));
                 }
             }
+            CameraEvent::TimelapseSaved { path } => {
+                let (tl_active, tl_btn, last_lbl, count) = {
+                    let mut inner = self.inner.borrow_mut();
+                    inner.timelapse_photos += 1;
+                    (
+                        inner.timelapse_active,
+                        inner.timelapse_btn.clone(),
+                        inner.last_clip_lbl.clone(),
+                        inner.timelapse_photos,
+                    )
+                };
+                if tl_active {
+                    tl_btn.set_label(&format!("Stop Timelapse ({count})"));
+                }
+                let fname = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let size_kb = fs::metadata(&path).map(|m| m.len() / 1024).unwrap_or(0);
+                last_lbl.set_label(&format!("Timelapse: {fname} ({size_kb} KB)"));
+                self.refresh_clips_list();
+            }
             CameraEvent::SmsStatus(msg) => {
                 self.show_toast(&msg);
             }
@@ -897,6 +1236,7 @@ impl PineGuardState {
         let (pic, hud, pill, bar, stealth, threshold, countdown_left) = {
             let mut inner = self.inner.borrow_mut();
             inner.latest_bbox = frame.bbox;
+            inner.latest_texture = Some(tex.clone());
             inner.latest_recording = frame.recording;
             inner.latest_armed = frame.armed;
             (
@@ -932,38 +1272,54 @@ impl PineGuardState {
     }
 
     fn refresh_clips_list(&self) {
-        let (lb, summary_lbl, empty_lbl) = {
+        let (lb, summary_lbl, empty_lbl, storage) = {
             let inner = self.inner.borrow();
             (
                 inner.clips_listbox.clone(),
                 inner.clips_summary_lbl.clone(),
                 inner.clips_empty_lbl.clone(),
+                inner.config.storage,
             )
         };
         while let Some(child) = lb.first_child() {
             lb.remove(&child);
         }
 
-        let clips = list_saved_clips();
-        let total_mb: f64 = clips.iter().map(|c| c.size_bytes as f64).sum::<f64>() / (1024.0 * 1024.0);
-        summary_lbl.set_label(&format!("{} clips ({:.1} MB)", clips.len(), total_mb));
-        empty_lbl.set_visible(clips.is_empty());
-        lb.set_visible(!clips.is_empty());
+        let items = list_saved_media_for(storage);
+        let total_mb: f64 = items.iter().map(|c| c.size_bytes as f64).sum::<f64>() / (1024.0 * 1024.0);
+        let sd_suffix = if storage == StorageLocation::SdCard && sd_card_mount_path().is_some() {
+            " · SD"
+        } else {
+            ""
+        };
+        summary_lbl.set_label(&format!("{} items ({:.1} MB){}", items.len(), total_mb, sd_suffix));
+        empty_lbl.set_visible(items.is_empty());
+        lb.set_visible(!items.is_empty());
 
-        for clip in clips {
-            let title = glib::markup_escape_text(&clip.name);
-            let kb = (clip.size_bytes as f64) / 1024.0;
-            let sub = glib::markup_escape_text(&format!("{kb:.0} KB · MP4 + Audio"));
+        for item in items {
+            let title = glib::markup_escape_text(&item.name);
+            let kb = (item.size_bytes as f64) / 1024.0;
+            let kind_str = if item.is_photo {
+                "Timelapse Photo"
+            } else {
+                "MP4 + Audio"
+            };
+            let sub = glib::markup_escape_text(&format!("{kb:.0} KB · {kind_str}"));
             let row = adw::ActionRow::builder()
                 .use_markup(false)
                 .title(title)
                 .subtitle(sub)
                 .build();
 
-            let play_btn = gtk4::Button::from_icon_name("media-playback-start-symbolic");
+            let open_icon = if item.is_photo {
+                "image-x-generic-symbolic"
+            } else {
+                "media-playback-start-symbolic"
+            };
+            let play_btn = gtk4::Button::from_icon_name(open_icon);
             play_btn.set_valign(gtk4::Align::Center);
             play_btn.add_css_class("flat");
-            let p_play = clip.path.clone();
+            let p_play = item.path.clone();
             play_btn.connect_clicked(move |_| {
                 let _ = Command::new("gio")
                     .arg("open")
@@ -978,7 +1334,7 @@ impl PineGuardState {
             del_btn.set_valign(gtk4::Align::Center);
             del_btn.add_css_class("flat");
             let s_del = self.clone();
-            let p_del = clip.path.clone();
+            let p_del = item.path.clone();
             del_btn.connect_clicked(move |_| {
                 let _ = fs::remove_file(&p_del);
                 s_del.refresh_clips_list();
@@ -990,15 +1346,20 @@ impl PineGuardState {
     }
 
     fn confirm_clear_all(&self) {
-        let clips = list_saved_clips();
-        if clips.is_empty() {
-            self.show_toast("No saved clips to delete");
+        let storage = self.inner.borrow().config.storage;
+        let items = list_saved_media_for(storage);
+        if items.is_empty() {
+            self.show_toast("No saved media to delete");
             return;
         }
         let window = self.inner.borrow().window.clone();
         let dlg = adw::AlertDialog::new(
-            Some("Delete All Recorded Clips?"),
-            Some(&format!("This removes {} saved security clip(s) from {}.", clips.len(), get_videos_dir().display())),
+            Some("Delete All Saved Media?"),
+            Some(&format!(
+                "This removes {} saved clip(s)/photo(s) from {}.",
+                items.len(),
+                get_videos_dir_for(storage).display()
+            )),
         );
         dlg.add_responses(&[("cancel", "Cancel"), ("delete", "Delete All")]);
         dlg.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
@@ -1007,11 +1368,12 @@ impl PineGuardState {
         let s = self.clone();
         dlg.choose(Some(&window), gio::Cancellable::NONE, move |resp| {
             if resp == "delete" {
-                for clip in list_saved_clips() {
-                    let _ = fs::remove_file(&clip.path);
+                let cur_storage = s.inner.borrow().config.storage;
+                for item in list_saved_media_for(cur_storage) {
+                    let _ = fs::remove_file(&item.path);
                 }
                 s.refresh_clips_list();
-                s.show_toast("Cleared all security clips");
+                s.show_toast("Cleared all saved media");
             }
         });
     }
@@ -1021,14 +1383,33 @@ impl PineGuardState {
         self.inner.borrow().toast_overlay.add_toast(toast);
     }
 
-    /// Headless Phoc smoke test verifying arm delay countdown, motion % trigger -> H.264/AAC MP4 recording & <=360px layout.
+    /// Headless Phoc smoke test verifying SD card storage, timelapse JPEG, arm delay, motion MP4 & <=360px layout.
     pub fn start_smoke_test(&self, app: &adw::Application) {
-        let (sens_row_c, motion_pct_row_c, arm_delay_row_c, sms_switch_c, sms_num_row_c) = {
+        let use_sd = sd_card_mount_path().is_some();
+        let target_storage = if use_sd {
+            StorageLocation::SdCard
+        } else {
+            StorageLocation::Internal
+        };
+
+        let (
+            sens_row_c,
+            motion_pct_row_c,
+            arm_delay_row_c,
+            storage_row_c,
+            tl_interval_row_c,
+            tl_duration_row_c,
+            sms_switch_c,
+            sms_num_row_c,
+        ) = {
             let mut inner = self.inner.borrow_mut();
             inner.config.sensitivity = Sensitivity::High;
             inner.config.motion_threshold_pct = 1.0;
             inner.config.arm_delay_secs = 1;
             inner.config.post_motion_secs = 5;
+            inner.config.storage = target_storage;
+            inner.config.timelapse_interval_mins = 1;
+            inner.config.timelapse_duration_hours = 1;
             inner.config.sms_alert_enabled = true;
             inner.config.sms_phone_number = "+15550001234".to_string();
             let cfg = inner.config.clone();
@@ -1039,6 +1420,9 @@ impl PineGuardState {
                 inner.sens_row.clone(),
                 inner.motion_pct_row.clone(),
                 inner.arm_delay_row.clone(),
+                inner.storage_row.clone(),
+                inner.tl_interval_row.clone(),
+                inner.tl_duration_row.clone(),
                 inner.sms_switch.clone(),
                 inner.sms_number_row.clone(),
             )
@@ -1046,16 +1430,15 @@ impl PineGuardState {
         sens_row_c.set_selected(Sensitivity::High.to_index());
         motion_pct_row_c.set_value(1.0);
         arm_delay_row_c.set_value(1.0);
+        storage_row_c.set_selected(target_storage.to_index());
+        tl_interval_row_c.set_value(1.0);
+        tl_duration_row_c.set_value(1.0);
         sms_switch_c.set_active(true);
         sms_num_row_c.set_text("+15550001234");
         self.inner.borrow_mut().updating_ui = false;
 
-        self.toggle_armed();
-        {
-            let inner = self.inner.borrow();
-            assert_eq!(inner.arm_countdown_left, 1, "Arm delay countdown should start at 1s");
-            assert!(!inner.armed, "Guard must not be armed immediately while delay countdown is active");
-        }
+        // First exercise Timelapse capture before arming motion guard
+        self.toggle_timelapse();
 
         let s = self.clone();
         let app_c = app.clone();
@@ -1065,45 +1448,68 @@ impl PineGuardState {
         glib::timeout_add_local(Duration::from_millis(200), move || {
             let mut t = ticks.borrow_mut();
             *t += 1;
-            if *t > 100 {
+            if *t > 120 {
                 panic!("PineGuard smoke test timed out at stage {}", *stage.borrow());
             }
 
             let cur_stage = *stage.borrow();
             match cur_stage {
                 0 => {
-                    // Wait until 1s arm delay countdown finishes and arms guard
-                    let inner = s.inner.borrow();
-                    if inner.armed && inner.arm_countdown_left == 0 {
+                    // Wait until timelapse captures its first real JPEG photo
+                    let tl_count = s.inner.borrow().timelapse_photos;
+                    if tl_count >= 1 {
+                        s.stop_timelapse(false);
+                        s.toggle_armed();
+                        {
+                            let inner = s.inner.borrow();
+                            assert_eq!(inner.arm_countdown_left, 1, "Arm delay countdown should start at 1s");
+                            assert!(!inner.armed, "Guard must not arm before delay expires");
+                        }
                         *stage.borrow_mut() = 1;
                         *t = 0;
                     }
                 }
                 1 => {
-                    // Wait until motion from videotestsrc pattern=ball triggers real MP4 recording
-                    let rec = s.inner.borrow().recording;
-                    if rec {
+                    // Wait until 1s arm delay countdown finishes and arms guard
+                    let inner = s.inner.borrow();
+                    if inner.armed && inner.arm_countdown_left == 0 {
                         *stage.borrow_mut() = 2;
                         *t = 0;
                     }
                 }
                 2 => {
-                    // Let H.264/AAC pipeline record ~1.4 seconds of video+audio, then disarm to finalize MP4
-                    if *t >= 7 {
+                    // Wait until motion from videotestsrc pattern=ball triggers real MP4 recording
+                    let rec = s.inner.borrow().recording;
+                    if rec {
                         *stage.borrow_mut() = 3;
-                        s.set_armed(false);
+                        *t = 0;
                     }
                 }
                 3 => {
+                    // Let H.264/AAC pipeline record ~1.4 seconds of video+audio, then disarm to finalize MP4
+                    if *t >= 7 {
+                        *stage.borrow_mut() = 4;
+                        s.set_armed(false);
+                    }
+                }
+                4 => {
                     let done = {
                         let inner = s.inner.borrow();
                         !inner.recording && inner.saved_events >= 1
                     };
                     if done {
-                        let clips = list_saved_clips();
+                        let storage = s.inner.borrow().config.storage;
+                        let media = list_saved_media_for(storage);
+                        let clips: Vec<_> = media.iter().filter(|m| !m.is_photo).collect();
+                        let photos: Vec<_> = media.iter().filter(|m| m.is_photo).collect();
                         assert!(!clips.is_empty(), "No recorded MP4 clip found after motion");
-                        let size = clips[0].size_bytes;
-                        assert!(size > 3_000, "Recorded MP4 clip unexpectedly small: {size} bytes");
+                        assert!(!photos.is_empty(), "No timelapse JPEG photo found");
+                        let clip_size = clips[0].size_bytes;
+                        let tl_size = photos[0].size_bytes;
+                        assert!(clip_size > 3_000, "Recorded MP4 clip too small: {clip_size} bytes");
+                        assert!(tl_size > 2_000, "Timelapse photo too small: {tl_size} bytes");
+                        let hdr = fs::read(&photos[0].path).expect("read timelapse jpeg");
+                        assert!(hdr.starts_with(&[0xFF, 0xD8, 0xFF]), "Timelapse photo is not valid JPEG");
 
                         let (win, stack) = {
                             let inner = s.inner.borrow();
@@ -1121,8 +1527,8 @@ impl PineGuardState {
                         }
 
                         println!(
-                            "PINEGUARD_RUST_SMOKE_OK clip_bytes={size} clips={} max_min_w={max_min_w}",
-                            clips.len()
+                            "PINEGUARD_RUST_SMOKE_OK clip_bytes={clip_size} tl_bytes={tl_size} items={} max_min_w={max_min_w}",
+                            media.len()
                         );
                         s.close_cleanly();
                         app_c.quit();

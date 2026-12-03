@@ -4,7 +4,37 @@ use serde::{Deserialize, Serialize};
 use std::env;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StorageLocation {
+    Internal,
+    SdCard,
+}
+
+impl Default for StorageLocation {
+    fn default() -> Self {
+        Self::Internal
+    }
+}
+
+impl StorageLocation {
+    pub fn from_index(idx: u32) -> Self {
+        match idx {
+            1 => Self::SdCard,
+            _ => Self::Internal,
+        }
+    }
+
+    pub fn to_index(self) -> u32 {
+        match self {
+            Self::Internal => 0,
+            Self::SdCard => 1,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -112,6 +142,9 @@ pub struct PineGuardConfig {
     pub sms_alert_enabled: bool,
     pub sms_phone_number: String,
     pub sms_cooldown_secs: u16,
+    pub storage: StorageLocation,
+    pub timelapse_interval_mins: u16,
+    pub timelapse_duration_hours: u16,
 }
 
 impl Default for PineGuardConfig {
@@ -131,6 +164,9 @@ impl Default for PineGuardConfig {
             sms_alert_enabled: false,
             sms_phone_number: String::new(),
             sms_cooldown_secs: 120,
+            storage: StorageLocation::Internal,
+            timelapse_interval_mins: 5,
+            timelapse_duration_hours: 0,
         }
     }
 }
@@ -147,6 +183,8 @@ impl PineGuardConfig {
         self.max_clips = self.max_clips.clamp(5, 200);
         self.sms_cooldown_secs = self.sms_cooldown_secs.clamp(30, 3600);
         self.sms_phone_number = sanitize_phone_number(&self.sms_phone_number);
+        self.timelapse_interval_mins = self.timelapse_interval_mins.clamp(1, 120);
+        self.timelapse_duration_hours = self.timelapse_duration_hours.clamp(0, 72);
     }
 }
 
@@ -165,14 +203,59 @@ pub fn get_config_dir() -> PathBuf {
     PathBuf::from(home).join(".config").join("pineguard")
 }
 
-pub fn get_videos_dir() -> PathBuf {
+pub fn sd_card_mount_path() -> Option<PathBuf> {
+    if let Ok(over) = env::var("PINEGUARD_SD_DIR") {
+        if !over.is_empty() {
+            let p = PathBuf::from(&over);
+            if p.is_dir() {
+                return Some(p);
+            }
+            return None;
+        }
+    }
+    let mounts = fs::read_to_string("/proc/mounts").ok()?;
+    let mounted = mounts
+        .lines()
+        .any(|line| line.split_whitespace().nth(1) == Some("/media/sd"));
+    if mounted && Path::new("/media/sd").is_dir() {
+        Some(PathBuf::from("/media/sd"))
+    } else {
+        None
+    }
+}
+
+pub fn get_videos_dir_for(storage: StorageLocation) -> PathBuf {
     if let Ok(over) = env::var("PINEGUARD_VIDEOS_DIR") {
         if !over.is_empty() {
             return PathBuf::from(over);
         }
     }
+    if storage == StorageLocation::SdCard {
+        if let Some(sd) = sd_card_mount_path() {
+            return sd.join("Videos").join("PineGuard");
+        }
+    }
     let home = env::var("HOME").unwrap_or_else(|_| "/home/mobian".to_string());
     PathBuf::from(home).join("Videos").join("PineGuard")
+}
+
+pub fn get_timelapse_dir_for(storage: StorageLocation) -> PathBuf {
+    if let Ok(over) = env::var("PINEGUARD_PICTURES_DIR") {
+        if !over.is_empty() {
+            return PathBuf::from(over);
+        }
+    }
+    if storage == StorageLocation::SdCard {
+        if let Some(sd) = sd_card_mount_path() {
+            return sd.join("Pictures").join("PineGuard");
+        }
+    }
+    let home = env::var("HOME").unwrap_or_else(|_| "/home/mobian".to_string());
+    PathBuf::from(home).join("Pictures").join("PineGuard")
+}
+
+pub fn get_videos_dir() -> PathBuf {
+    get_videos_dir_for(StorageLocation::Internal)
 }
 
 pub fn load_config() -> PineGuardConfig {
@@ -202,45 +285,64 @@ pub struct SavedClip {
     pub path: PathBuf,
     pub name: String,
     pub size_bytes: u64,
+    pub is_photo: bool,
+    modified: SystemTime,
 }
 
-pub fn list_saved_clips() -> Vec<SavedClip> {
-    let dir = get_videos_dir();
-    let Ok(entries) = fs::read_dir(&dir) else {
-        return Vec::new();
+fn collect_dir_media(dir: &Path, exts: &[&str], is_photo: bool, out: &mut Vec<SavedClip>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
     };
-    let mut clips: Vec<SavedClip> = entries
-        .filter_map(|e| e.ok())
-        .filter_map(|ent| {
-            let p = ent.path();
-            if p.is_file()
-                && p.extension()
-                    .and_then(|s| s.to_str())
-                    .is_some_and(|e| e.eq_ignore_ascii_case("mp4"))
-            {
-                let size_bytes = fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
-                let name = p
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                Some(SavedClip {
-                    path: p,
-                    name,
-                    size_bytes,
-                })
-            } else {
-                None
-            }
-        })
-        .collect();
-    // Filename carries SEC_YYYYMMDD_HHMMSS timestamp; reverse sort puts newest first
+    for ent in entries.filter_map(|e| e.ok()) {
+        let p = ent.path();
+        if p.is_file()
+            && p.extension()
+                .and_then(|s| s.to_str())
+                .is_some_and(|ext| exts.iter().any(|cand| ext.eq_ignore_ascii_case(cand)))
+        {
+            let meta = fs::metadata(&p).ok();
+            let size_bytes = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+            let modified = meta
+                .and_then(|m| m.modified().ok())
+                .unwrap_or(SystemTime::UNIX_EPOCH);
+            let name = p
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            out.push(SavedClip {
+                path: p,
+                name,
+                size_bytes,
+                is_photo,
+                modified,
+            });
+        }
+    }
+}
+
+pub fn list_saved_media_for(storage: StorageLocation) -> Vec<SavedClip> {
+    let mut items = Vec::new();
+    collect_dir_media(&get_videos_dir_for(storage), &["mp4"], false, &mut items);
+    collect_dir_media(
+        &get_timelapse_dir_for(storage),
+        &["jpg", "jpeg", "png"],
+        true,
+        &mut items,
+    );
+    items.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| b.name.cmp(&a.name)));
+    items
+}
+
+pub fn list_saved_clips_for(storage: StorageLocation) -> Vec<SavedClip> {
+    let mut clips = Vec::new();
+    collect_dir_media(&get_videos_dir_for(storage), &["mp4"], false, &mut clips);
     clips.sort_by(|a, b| b.name.cmp(&a.name));
     clips
 }
 
-/// Remove oldest MP4 clips beyond `max_keep` so stationary overnight recording cannot fill disk.
-pub fn prune_old_clips(max_keep: usize) -> usize {
-    let clips = list_saved_clips();
+/// Remove oldest MP4 motion clips beyond `max_keep` (timelapse photos are preserved).
+pub fn prune_old_clips_for(storage: StorageLocation, max_keep: usize) -> usize {
+    let clips = list_saved_clips_for(storage);
     if clips.len() <= max_keep {
         return 0;
     }
@@ -253,14 +355,27 @@ pub fn prune_old_clips(max_keep: usize) -> usize {
     removed
 }
 
-pub fn new_clip_path() -> PathBuf {
-    let dir = get_videos_dir();
+pub fn new_clip_path_for(storage: StorageLocation) -> PathBuf {
+    let dir = get_videos_dir_for(storage);
     let _ = fs::create_dir_all(&dir);
     let stamp = local_timestamp_compact();
     let mut cand = dir.join(format!("SEC_{stamp}.mp4"));
     let mut idx = 1usize;
     while cand.exists() {
         cand = dir.join(format!("SEC_{stamp}_{idx}.mp4"));
+        idx += 1;
+    }
+    cand
+}
+
+pub fn new_timelapse_photo_path_for(storage: StorageLocation, ext: &str) -> PathBuf {
+    let dir = get_timelapse_dir_for(storage);
+    let _ = fs::create_dir_all(&dir);
+    let stamp = local_timestamp_compact();
+    let mut cand = dir.join(format!("TL_{stamp}.{ext}"));
+    let mut idx = 1usize;
+    while cand.exists() {
+        cand = dir.join(format!("TL_{stamp}_{idx}.{ext}"));
         idx += 1;
     }
     cand
@@ -316,8 +431,11 @@ mod tests {
         let base = std::env::temp_dir().join(format!("pineguard_cfg_{}_{}", std::process::id(), ts));
         let cfg_dir = base.join("cfg");
         let vid_dir = base.join("vids");
+        let sd_dir = base.join("sd");
+        fs::create_dir_all(&sd_dir).unwrap();
         env::set_var("PINEGUARD_CONFIG_DIR", &cfg_dir);
         env::set_var("PINEGUARD_VIDEOS_DIR", &vid_dir);
+        env::set_var("PINEGUARD_SD_DIR", &sd_dir);
 
         let mut cfg = PineGuardConfig::default();
         cfg.facing = CameraFacing::Front;
@@ -327,6 +445,9 @@ mod tests {
         cfg.sms_alert_enabled = true;
         cfg.sms_phone_number = " +44 7700-900 123 ".to_string();
         cfg.sms_cooldown_secs = 180;
+        cfg.storage = StorageLocation::SdCard;
+        cfg.timelapse_interval_mins = 10;
+        cfg.timelapse_duration_hours = 6;
         cfg.max_clips = 3;
         cfg.sanitize();
         save_config(&cfg).expect("save config");
@@ -338,30 +459,57 @@ mod tests {
         assert!(loaded.sms_alert_enabled);
         assert_eq!(loaded.sms_phone_number, "+447700900123");
         assert_eq!(loaded.sms_cooldown_secs, 180);
+        assert_eq!(loaded.storage, StorageLocation::SdCard);
+        assert_eq!(loaded.timelapse_interval_mins, 10);
+        assert_eq!(loaded.timelapse_duration_hours, 6);
+
+        // Verify SD paths resolve inside PINEGUARD_SD_DIR when PINEGUARD_VIDEOS_DIR is unset
+        env::remove_var("PINEGUARD_VIDEOS_DIR");
+        assert_eq!(
+            get_videos_dir_for(StorageLocation::SdCard),
+            sd_dir.join("Videos").join("PineGuard")
+        );
+        assert_eq!(
+            get_timelapse_dir_for(StorageLocation::SdCard),
+            sd_dir.join("Pictures").join("PineGuard")
+        );
+        env::set_var("PINEGUARD_VIDEOS_DIR", &vid_dir);
 
         // Verify clamping bounds
         let mut extreme = PineGuardConfig::default();
         extreme.motion_threshold_pct = f64::NAN;
         extreme.arm_delay_secs = 999;
         extreme.sms_cooldown_secs = 5;
+        extreme.timelapse_interval_mins = 0;
+        extreme.timelapse_duration_hours = 500;
         extreme.sanitize();
         assert!((extreme.motion_threshold_pct - 5.0).abs() < 1e-6);
         assert_eq!(extreme.arm_delay_secs, 120);
         assert_eq!(extreme.sms_cooldown_secs, 30);
+        assert_eq!(extreme.timelapse_interval_mins, 1);
+        assert_eq!(extreme.timelapse_duration_hours, 72);
 
         fs::create_dir_all(&vid_dir).unwrap();
         for i in 1..=5 {
             fs::write(vid_dir.join(format!("SEC_20261202_00000{i}.mp4")), b"test").unwrap();
         }
-        let pruned = prune_old_clips(3);
+        let tl_path = new_timelapse_photo_path_for(StorageLocation::SdCard, "jpg");
+        fs::write(&tl_path, b"jpgtest").unwrap();
+
+        let pruned = prune_old_clips_for(StorageLocation::SdCard, 3);
         assert_eq!(pruned, 2);
-        let remaining = list_saved_clips();
-        assert_eq!(remaining.len(), 3);
-        assert_eq!(remaining[0].name, "SEC_20261202_000005.mp4");
+        let remaining_clips = list_saved_clips_for(StorageLocation::SdCard);
+        assert_eq!(remaining_clips.len(), 3);
+        assert_eq!(remaining_clips[0].name, "SEC_20261202_000005.mp4");
+        // Timelapse photo must NOT be pruned with video clips
+        assert!(tl_path.exists());
+        let media = list_saved_media_for(StorageLocation::SdCard);
+        assert_eq!(media.len(), 4);
 
         let _ = fs::remove_dir_all(&base);
         env::remove_var("PINEGUARD_CONFIG_DIR");
         env::remove_var("PINEGUARD_VIDEOS_DIR");
+        env::remove_var("PINEGUARD_SD_DIR");
     }
 
     #[test]

@@ -1,8 +1,8 @@
 //! PipeWire camera discovery, GStreamer watch/record pipelines, and motion recording state machine.
 
 use crate::config::{
-    get_videos_dir, new_clip_path, prune_old_clips, sanitize_phone_number, CameraFacing,
-    PineGuardConfig, Sensitivity,
+    get_videos_dir, new_clip_path_for, new_timelapse_photo_path_for, prune_old_clips_for,
+    sanitize_phone_number, CameraFacing, PineGuardConfig, Sensitivity, StorageLocation,
 };
 use crate::motion::{MotionBBox, MotionDetector};
 use gtk4::glib;
@@ -43,6 +43,7 @@ pub enum CameraEvent {
     Frame(LiveFrame),
     RecordingStarted(PathBuf),
     RecordingSaved { path: PathBuf, clips_pruned: usize },
+    TimelapseSaved { path: PathBuf },
     SmsStatus(String),
     Error(String),
 }
@@ -61,6 +62,12 @@ extern "C" {
         out_err: *mut *mut c_char,
     ) -> *mut PineGuardGstPipelineOpaque;
     fn pineguard_gst_stop(pipe: *mut PineGuardGstPipelineOpaque, send_eos: i32);
+    fn pineguard_gst_capture_jpeg(
+        pipeline_desc: *const c_char,
+        out_path: *const c_char,
+        skip_frames: i32,
+        out_err: *mut *mut c_char,
+    ) -> i32;
 }
 
 pub fn init_gstreamer() {
@@ -181,6 +188,7 @@ struct SharedMonitorState {
     sms_alert_enabled: bool,
     sms_phone_number: String,
     sms_cooldown_secs: u16,
+    storage: StorageLocation,
     armed: bool,
     recording: bool,
     manual_recording: bool,
@@ -206,6 +214,7 @@ impl From<&PineGuardConfig> for SharedMonitorState {
             sms_alert_enabled: c.sms_alert_enabled,
             sms_phone_number: c.sms_phone_number.clone(),
             sms_cooldown_secs: c.sms_cooldown_secs,
+            storage: c.storage,
             armed: false,
             recording: false,
             manual_recording: false,
@@ -222,6 +231,7 @@ enum WorkerCmd {
     StartWatch,
     StartManualRecord,
     TriggerMotionRecord,
+    CaptureTimelapsePhoto,
     StopRecordResumeWatch,
     RestartWatch,
     Shutdown,
@@ -372,11 +382,16 @@ impl CameraController {
             g.sms_alert_enabled = cfg.sms_alert_enabled;
             g.sms_phone_number = cfg.sms_phone_number.clone();
             g.sms_cooldown_secs = cfg.sms_cooldown_secs;
+            g.storage = cfg.storage;
             facing_changed && !g.recording
         };
         if need_restart {
             let _ = self.tx.send(WorkerCmd::RestartWatch);
         }
+    }
+
+    pub fn capture_timelapse_photo(&self) {
+        let _ = self.tx.send(WorkerCmd::CaptureTimelapsePhoto);
     }
 
     pub fn set_armed(&self, armed: bool) {
@@ -706,16 +721,15 @@ fn controller_loop(
             WorkerCmd::Shutdown => {
                 let was_rec = shared.lock().unwrap().recording;
                 stop_pipe(&mut active, was_rec);
-                let saved_path = {
+                let (saved_path, storage, max_c) = {
                     let mut g = shared.lock().unwrap();
                     g.recording = false;
                     g.manual_recording = false;
-                    g.active_clip_path.take()
+                    (g.active_clip_path.take(), g.storage, g.max_clips)
                 };
                 if was_rec {
                     if let Some(p) = saved_path {
-                        let max_c = shared.lock().unwrap().max_clips;
-                        let _ = prune_old_clips(max_c);
+                        let _ = prune_old_clips_for(storage, max_c);
                         let _ = p;
                     }
                 }
@@ -738,6 +752,64 @@ fn controller_loop(
                     Err(e) => dispatch_ui(CameraEvent::Error(e)),
                 }
             }
+            WorkerCmd::CaptureTimelapsePhoto => {
+                let (is_rec, facing, storage) = {
+                    let g = shared.lock().unwrap();
+                    (g.recording, g.facing, g.storage)
+                };
+                if is_rec {
+                    continue;
+                }
+                stop_pipe(&mut active, false);
+                let cam = select_camera(&cameras, facing);
+                let photo_path = new_timelapse_photo_path_for(storage, "jpg");
+                let tl_desc = if is_test {
+                    "videotestsrc pattern=ball num-buffers=3 ! \
+                     video/x-raw,width=640,height=360 ! videoconvert ! \
+                     jpegenc quality=90 ! appsink name=jsink emit-signals=false sync=false"
+                        .to_string()
+                } else {
+                    format!(
+                        "pipewiresrc target-object=\"{}\" num-buffers=7 ! \
+                         video/x-raw,width=1280,height=720 ! videoflip method={} ! \
+                         videoconvert ! jpegenc quality=90 ! \
+                         appsink name=jsink emit-signals=false sync=false",
+                        cam.node_name, cam.flip_method
+                    )
+                };
+                let skip_frames = if is_test { 1 } else { 4 };
+                match (CString::new(tl_desc), CString::new(photo_path.to_string_lossy().as_ref())) {
+                    (Ok(c_desc), Ok(c_out)) => {
+                        let mut err_ptr: *mut c_char = ptr::null_mut();
+                        let ok = unsafe {
+                            pineguard_gst_capture_jpeg(
+                                c_desc.as_ptr(),
+                                c_out.as_ptr(),
+                                skip_frames,
+                                &mut err_ptr,
+                            )
+                        };
+                        if ok != 0 {
+                            dispatch_ui(CameraEvent::TimelapseSaved { path: photo_path });
+                        } else {
+                            let msg = if err_ptr.is_null() {
+                                "Timelapse capture failed".to_string()
+                            } else {
+                                let s = unsafe { CStr::from_ptr(err_ptr).to_string_lossy().into_owned() };
+                                unsafe { pineguard_free_str(err_ptr) };
+                                s
+                            };
+                            dispatch_ui(CameraEvent::Error(msg));
+                        }
+                    }
+                    _ => dispatch_ui(CameraEvent::Error("Invalid timelapse path".to_string())),
+                }
+                let watch_desc = build_watch_pipeline(cam);
+                match start_pipe(&watch_desc, &shared, &tx, warmup_cnt) {
+                    Ok(p) => active = Some(p),
+                    Err(e) => dispatch_ui(CameraEvent::Error(e)),
+                }
+            }
             WorkerCmd::TriggerMotionRecord | WorkerCmd::StartManualRecord => {
                 let is_already_rec = shared.lock().unwrap().recording;
                 if is_already_rec {
@@ -746,7 +818,8 @@ fn controller_loop(
                 stop_pipe(&mut active, false);
 
                 let is_motion_trigger = matches!(cmd, WorkerCmd::TriggerMotionRecord);
-                let clip_path = new_clip_path();
+                let storage = shared.lock().unwrap().storage;
+                let clip_path = new_clip_path_for(storage);
                 let fname = clip_path
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
@@ -812,9 +885,15 @@ fn controller_loop(
                 }
             }
             WorkerCmd::StopRecordResumeWatch => {
-                let (was_rec, clip_opt, facing, max_c) = {
+                let (was_rec, clip_opt, facing, max_c, storage) = {
                     let g = shared.lock().unwrap();
-                    (g.recording, g.active_clip_path.clone(), g.facing, g.max_clips)
+                    (
+                        g.recording,
+                        g.active_clip_path.clone(),
+                        g.facing,
+                        g.max_clips,
+                        g.storage,
+                    )
                 };
                 if !was_rec {
                     continue;
@@ -829,7 +908,7 @@ fn controller_loop(
                     g.active_clip_path = None;
                 }
                 if let Some(saved_path) = clip_opt {
-                    let pruned = prune_old_clips(max_c);
+                    let pruned = prune_old_clips_for(storage, max_c);
                     dispatch_ui(CameraEvent::RecordingSaved {
                         path: saved_path,
                         clips_pruned: pruned,

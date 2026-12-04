@@ -1,0 +1,13 @@
+[Desktop Entry]
+Name=PineShark
+GenericName=Packet Analyzer
+Comment=Mobile Wireshark frontend (tshark) for local diagnostics & PCAP inspection
+Exec=/home/mobian/.local/bin/pineshark
+Icon=org.pinephone.PineShark
+Terminal=false
+Type=Application
+Categories=Network;Monitor;GTK;
+Keywords=wireshark;tshark;pcap;packet;network;diagnostics;
+StartupNotify=true
+StartupWMClass=org.pinephone.PineShark
+X-Purism-FormFactor=Workstation;Mobile;

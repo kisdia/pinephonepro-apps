@@ -1,0 +1,13 @@
+[Desktop Entry]
+Name=PineNews
+GenericName=News Aggregator
+Comment=Multi-source news showing political bias, ownership, and coverage blindspots
+Exec=/home/mobian/.local/bin/pinenews
+Icon=org.pinephone.PineNews
+Terminal=false
+Type=Application
+Categories=Network;News;GTK;
+Keywords=news;rss;bias;ownership;blindspot;media;
+StartupNotify=true
+StartupWMClass=org.pinephone.PineNews
+X-Purism-FormFactor=Workstation;Mobile;

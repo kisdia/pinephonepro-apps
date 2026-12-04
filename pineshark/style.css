@@ -1,0 +1,88 @@
+window.pineshark-window {
+  background-color: @window_bg_color;
+}
+
+.pineshark-chip {
+  min-width: 0;
+  min-height: 28px;
+  padding: 2px 4px;
+  font-size: 0.78em;
+  font-weight: 700;
+  border-radius: 8px;
+}
+
+.pineshark-card {
+  padding: 8px 10px;
+  background-color: alpha(@card_bg_color, 0.92);
+  border-radius: 10px;
+  border: 1px solid alpha(@borders, 0.45);
+}
+
+.pineshark-proto {
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-size: 0.75em;
+  font-weight: 800;
+}
+
+.pineshark-proto-dns {
+  background-color: rgba(59, 130, 246, 0.24);
+  color: #93c5fd;
+}
+
+.pineshark-proto-tls {
+  background-color: rgba(16, 185, 129, 0.24);
+  color: #6ee7b7;
+}
+
+.pineshark-proto-http {
+  background-color: rgba(34, 197, 94, 0.24);
+  color: #86efac;
+}
+
+.pineshark-proto-tcp {
+  background-color: rgba(168, 85, 247, 0.24);
+  color: #d8b4fe;
+}
+
+.pineshark-proto-udp {
+  background-color: rgba(14, 165, 233, 0.24);
+  color: #7dd3fc;
+}
+
+.pineshark-proto-icmp {
+  background-color: rgba(245, 158, 11, 0.24);
+  color: #fcd34d;
+}
+
+.pineshark-proto-other {
+  background-color: rgba(148, 163, 184, 0.22);
+  color: #e2e8f0;
+}
+
+.pineshark-mono {
+  font-family: monospace;
+  font-size: 0.80em;
+  padding: 8px;
+  background-color: #0f172a;
+  color: #e2e8f0;
+  border-radius: 8px;
+}
+
+.pineshark-meta {
+  font-size: 0.80em;
+  color: alpha(@window_fg_color, 0.68);
+}
+
+.pineshark-live-pill {
+  border-radius: 999px;
+  padding: 2px 10px;
+  font-size: 0.78em;
+  font-weight: 700;
+  background-color: alpha(@window_fg_color, 0.10);
+}
+
+.pineshark-live-active {
+  background-color: rgba(239, 68, 68, 0.24);
+  color: #fca5a5;
+}

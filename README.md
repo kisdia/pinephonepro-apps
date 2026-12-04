@@ -6,7 +6,7 @@ Native, mobile-first GTK4 + Libadwaita applications tailored for the **PinePhone
 
 <table>
   <tr>
-    <td align="center"><img src="screenshots/home-screen.png" alt="Phosh Home Screen" width="210" /><br /><sub><b>Phosh Home Screen</b></sub></td>
+    <td align="center"><img src="screenshots/home-screen.jpg" alt="Phosh Home Screen" width="210" /><br /><sub><b>Phosh Home Screen</b></sub></td>
     <td align="center"><img src="screenshots/pinecamera-viewfinder.png" alt="PineCamera Viewfinder" width="210" /><br /><sub><b>PineCamera Viewfinder</b></sub></td>
     <td align="center"><img src="screenshots/pinecamera-pro-controls.png" alt="PineCamera Pro & 13MP" width="210" /><br /><sub><b>PineCamera Pro &amp; 13MP</b></sub></td>
     <td align="center"><img src="screenshots/pinenav.png" alt="PineNav OSM Routing" width="210" /><br /><sub><b>PineNav OSM Routing</b></sub></td>
@@ -25,6 +25,8 @@ Native, mobile-first GTK4 + Libadwaita applications tailored for the **PinePhone
 <table>
   <tr>
     <td align="center"><img src="screenshots/pineguard.jpg" alt="PineGuard Security Cam" width="210" /><br /><sub><b>PineGuard Security Cam</b></sub></td>
+    <td align="center"><img src="screenshots/pinenews.jpg" alt="PineNews Bias & Blindspots" width="210" /><br /><sub><b>PineNews Bias &amp; Blindspots</b></sub></td>
+    <td align="center"><img src="screenshots/pinenotes.png" alt="PineNotes Fast Scratchpad" width="210" /><br /><sub><b>PineNotes Fast Scratchpad</b></sub></td>
   </tr>
 </table>
 
@@ -129,6 +131,25 @@ Native Rust GTK4 + Libadwaita + GStreamer stationary security camera application
 - **Timelapse Photography**: configurable automatic interval (`1–120 min`) and total duration (`0–72 hours`, or `0` to run until stopped) saving timestamped JPEG/PNG snapshots alongside security clips
 - **Arm Delay & Alerts**: configurable `0–120s` arm delay countdown, desktop notifications, optional spoken Piper TTS deterrent, and optional ModemManager (`mmcli`) SMS text alerts with rate-limiting cooldown and test SMS trigger
 
+### 17. PineNews (`org.pinephone.PineNews`)
+Fast-loading native Rust GTK4 + Libadwaita news aggregator pulling 24 RSS/Atom/RDF feeds across the political spectrum:
+- **Fast Clean Front Page**: loads cached headlines instantly and refreshes in ~3 seconds, showing only headline, visual bias spectrum bar, source count, age, and Left/Right Blindspot or Balanced badges
+- **On-Demand Story Analysis**: tapping a story opens full Left/Center/Right outlet distribution, plain-English blindspot callouts, media ownership categories & parent-owner notes, and filterable outlet links
+
+### 18. PineNotes (`org.pinephone.PineNotes`)
+Minimalist, pure-Rust GTK4 + Libadwaita single-page note pad focused on instant startup and zero-friction capture:
+- **Fast Single-Page Editor**: launches straight into the restored note page with debounced (`400ms`), unfocus, and exit autosave to `~/.local/share/pinenotes/notes.txt`
+- **Write-Only Daily Backups & Explicit Clear**: writes daily backups (`backups/YYYY-MM-DD.txt`) and pre-clear snapshots automatically without any in-app backup viewer or deletion UI, plus a confirmed Clear button when the user wants a fresh page
+
+### 19. PineTerm (`org.pinephone.PineTerm`)
+Fast native Rust GTK4 + Libadwaita + VTE 4 mobile console terminal tailored for the PinePhone Pro:
+- **Always-Visible Navigation & Search**: dedicated on-screen arrow keys (`←`, `↓`, `↑`, `→`), `Ctrl+R` reverse history search shortcut, a user-friendly `grep` search modal (history & files), `Tab`, `Esc`, and `^C`
+- **SSH Manager & 5 Custom Shortcuts**: saved SSH profiles with stored username and password (`0600` config, launched safely via `sshpass -f`), plus 5 user-customizable quick command shortcut buttons
+
+### 20. PineShark (`org.pinephone.PineShark`)
+Mobile-first native Rust GTK4 + Libadwaita Wireshark packet analyzer powered by Debian `tshark`:
+- **Live Capture & PCAP Inspection**: non-promiscuous (`-p`) local interface capture (`any`, `wlan0`, `wwu1i4`, `usb0`, `lo`), `.pcap`/`.pcapng` file browser, quick demo diagnostic capture, Wireshark display filter chips (`dns`, `tcp`, `tls`, `http`, `udp`), protocol hierarchy stats, and full `tshark -V`/`-x` packet dissection tree & hex dump inspector
+
 ## Documentation, Proposals & Kernel Patches
 
 - **Changelog**: [`CHANGELOG.md`](CHANGELOG.md) — detailed log of recent app, game, UI, and shell additions.
@@ -158,4 +179,4 @@ chmod +x install.sh
 ./install.sh
 ```
 
-Then launch `PineCamera`, `PineNav`, `Nextcloud`, `Nextcloud Talk`, `VPN & Hotspot`, `PineTube`, `PineIDE`, `PineMail`, `PineCal`, `PineWhatsApp`, `PineBrowse`, `PineDoctor`, `Trip.com`, `PineFit`, or `PineGuard` from Phosh or via CLI (`pinecamera`, `pinenav`, `pinecloud`, `pinetalk`, `pinenet`, `pinetube`, `pineide`, `pinemail`, `pinecal`, `pinewhatsapp`, `pinebrowse`, `pinedoctor`, `pinetrip`, `pinefit`, `pineguard`). See [`DEPLOYMENT.md`](DEPLOYMENT.md) for a full new-phone walkthrough.
+Then launch `PineCamera`, `PineNav`, `Nextcloud`, `Nextcloud Talk`, `VPN & Hotspot`, `PineTube`, `PineIDE`, `PineMail`, `PineCal`, `PineWhatsApp`, `PineBrowse`, `PineDoctor`, `Trip.com`, `PineFit`, `PineGuard`, `PineNews`, `PineNotes`, `PineTerm`, or `PineShark` from Phosh or via CLI (`pinecamera`, `pinenav`, `pinecloud`, `pinetalk`, `pinenet`, `pinetube`, `pineide`, `pinemail`, `pinecal`, `pinewhatsapp`, `pinebrowse`, `pinedoctor`, `pinetrip`, `pinefit`, `pineguard`, `pinenews`, `pinenotes`, `pineterm`, `pineshark`). See [`DEPLOYMENT.md`](DEPLOYMENT.md) for a full new-phone walkthrough.

@@ -1,0 +1,14 @@
+window.pinenotes-window {
+  background-color: @window_bg_color;
+}
+
+textview.pinenotes-editor {
+  font-size: 1.08em;
+  line-height: 1.45;
+  background-color: transparent;
+  color: @window_fg_color;
+}
+
+textview.pinenotes-editor text {
+  background-color: transparent;
+}

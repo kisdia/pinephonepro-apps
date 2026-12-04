@@ -1,0 +1,15 @@
+[package]
+name = "pinenotes"
+version = "0.1.0"
+edition = "2021"
+description = "Ultra-fast single-page Rust note-taking app with autosave and write-only daily backups"
+
+[dependencies]
+gtk4 = { version = "0.11", features = ["v4_14"] }
+libadwaita = { version = "0.9", features = ["v1_6"] }
+
+[profile.release]
+opt-level = 2
+lto = "thin"
+codegen-units = 4
+strip = true

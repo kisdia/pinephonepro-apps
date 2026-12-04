@@ -1,0 +1,13 @@
+[Desktop Entry]
+Name=PineNotes
+GenericName=Notes
+Comment=Fast single-page note pad with autosave and daily backups
+Exec=/home/mobian/.local/bin/pinenotes
+Icon=org.pinephone.PineNotes
+Terminal=false
+Type=Application
+Categories=Utility;TextEditor;GTK;
+Keywords=notes;notepad;scratchpad;text;memo;
+StartupNotify=true
+StartupWMClass=org.pinephone.PineNotes
+X-Purism-FormFactor=Workstation;Mobile;

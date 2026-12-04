@@ -1,0 +1,13 @@
+[Desktop Entry]
+Name=PineTerm
+GenericName=Terminal
+Comment=Fast console with always-visible arrows, Ctrl+R, grep search, SSH manager, and 5 quick shortcuts
+Exec=/home/mobian/.local/bin/pineterm
+Icon=org.pinephone.PineTerm
+Terminal=false
+Type=Application
+Categories=System;TerminalEmulator;GTK;
+Keywords=terminal;console;ssh;shell;grep;bash;
+StartupNotify=true
+StartupWMClass=org.pinephone.PineTerm
+X-Purism-FormFactor=Workstation;Mobile;

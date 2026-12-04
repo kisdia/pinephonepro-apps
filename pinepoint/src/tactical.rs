@@ -1,7 +1,10 @@
 //! Turn-based X-COM tactical engine anchored to a 240m x 240m real-world GPS sector.
 
 use crate::geo::{local_offset_meters, GeoPoint};
-use crate::state::{CellState, OperativeClass};
+use crate::state::{
+    CellState, DirectiveStatus, MissionRewards, Operative, OperativeClass, PinePointDirective,
+    MISSION_START_RADIUS_M,
+};
 use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -30,10 +33,6 @@ impl MissionKind {
         Self::SpreadPropaganda,
     ];
 
-    pub fn from_index(idx: u32) -> Self {
-        Self::ALL.get(idx as usize).copied().unwrap_or(Self::Sabotage)
-    }
-
     pub fn label(self) -> &'static str {
         match self {
             Self::Sabotage => "Sabotage",
@@ -57,14 +56,16 @@ impl MissionKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CoverKind {
     None,
     Half,
     Full,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum MissionOutcome {
     Active,
     Victory,
@@ -73,7 +74,7 @@ pub enum MissionOutcome {
     Escaped,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FieldUnit {
     pub id: String,
     pub name: String,
@@ -92,8 +93,11 @@ pub struct FieldUnit {
     pub alive: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct TacticalMission {
+    pub directive_id: Option<String>,
+    pub codename: String,
     pub kind: MissionKind,
     pub origin: GeoPoint,
     pub commander_pos_m: (f64, f64),
@@ -113,13 +117,102 @@ pub struct TacticalMission {
     pub loot_alloys: u32,
     pub loot_tech: u32,
     pub loot_intel: u32,
+    pub loot_regional_spec: u32,
+    pub outcome_recorded: bool,
     pub rng_state: u64,
     pub last_log: String,
 }
 
+impl Default for TacticalMission {
+    fn default() -> Self {
+        Self::new(MissionKind::Sabotage, &CellState::default())
+    }
+}
+
 impl TacticalMission {
     pub fn new(kind: MissionKind, cell: &CellState) -> Self {
-        let origin = cell.current_gps;
+        let rewards = MissionRewards {
+            salvage: 10,
+            alloys: 3,
+            electronics: 3,
+            intel: 8,
+            regional_spec: 1,
+        };
+        let mut mission = Self::build_internal(
+            None,
+            kind.label().to_string(),
+            kind,
+            cell.current_gps,
+            &cell.operatives,
+            cell.max_team_size.max(1),
+            cell,
+            &rewards,
+            format!("Pine Point Directive — {}: {}", kind.label(), kind.instruction()),
+        );
+        mission.commander_pos_m = (0.0, 0.0);
+        mission.refresh_squad_ap();
+        mission
+    }
+
+    pub fn from_directive(
+        directive: &PinePointDirective,
+        selected_op_ids: &[String],
+        cell: &CellState,
+    ) -> Self {
+        let team_cap = cell.max_team_size.max(1);
+        let mut chosen: Vec<Operative> = if !selected_op_ids.is_empty() {
+            cell.operatives
+                .iter()
+                .filter(|o| selected_op_ids.iter().any(|id| id == &o.id))
+                .take(team_cap)
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if chosen.is_empty() {
+            chosen = cell.operatives.iter().take(team_cap).cloned().collect();
+        }
+        let log = format!(
+            "Pine Point Directive {} ({}) — {}",
+            directive.codename,
+            directive.kind.label(),
+            directive.kind.instruction()
+        );
+        let mut mission = Self::build_internal(
+            Some(directive.id.clone()),
+            directive.codename.clone(),
+            directive.kind,
+            directive.start_gps,
+            &chosen,
+            team_cap,
+            cell,
+            &directive.rewards,
+            log,
+        );
+        let (dx, dy) = local_offset_meters(directive.start_gps, cell.current_gps);
+        let dist = (dx * dx + dy * dy).sqrt();
+        mission.commander_pos_m = if dist <= MISSION_START_RADIUS_M {
+            (dx.clamp(-110.0, 110.0), dy.clamp(-110.0, 110.0))
+        } else {
+            (0.0, 0.0)
+        };
+        mission.refresh_squad_ap();
+        mission
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_internal(
+        directive_id: Option<String>,
+        codename: String,
+        kind: MissionKind,
+        origin: GeoPoint,
+        squad: &[Operative],
+        team_cap: usize,
+        cell: &CellState,
+        rewards: &MissionRewards,
+        last_log: String,
+    ) -> Self {
         let cmd_range = 90.0 + (cell.inventory.signal_boosters as f64) * 25.0;
 
         let mut cover = [[CoverKind::None; GRID_SIZE]; GRID_SIZE];
@@ -151,7 +244,7 @@ impl TacticalMission {
         cover[obj_pos.1][obj_pos.0] = CoverKind::None;
 
         let mut ops = Vec::new();
-        for (i, op) in cell.operatives.iter().take(4).enumerate() {
+        for (i, op) in squad.iter().take(team_cap).enumerate() {
             let (sx, sy) = match i {
                 0 => (5usize, 9usize),
                 1 => (6usize, 9usize),
@@ -253,9 +346,11 @@ impl TacticalMission {
         }
 
         let mut mission = Self {
+            directive_id,
+            codename,
             kind,
             origin,
-            commander_pos_m: (0.0, -45.0), // Commander starts just behind squad (~45m south)
+            commander_pos_m: (0.0, 0.0),
             command_range_m: cmd_range,
             turn: 1,
             outcome: MissionOutcome::Active,
@@ -268,16 +363,15 @@ impl TacticalMission {
             objective_done: false,
             explosives_left: cell.inventory.explosives,
             medkits_left: cell.inventory.medkits,
-            loot_salvage: 10,
-            loot_alloys: 3,
-            loot_tech: 3,
-            loot_intel: 8,
+            loot_salvage: rewards.salvage,
+            loot_alloys: rewards.alloys,
+            loot_tech: rewards.electronics,
+            loot_intel: rewards.intel,
+            loot_regional_spec: rewards.regional_spec,
+            outcome_recorded: false,
             rng_state: rng,
-            last_log: format!("Pine Point Directive — {}: {}", kind.label(), kind.instruction()),
+            last_log,
         };
-        mission.update_commander_gps(origin);
-        // Set initial realistic offset slightly south only if exact origin == current_gps (stay within 240m map)
-        mission.commander_pos_m = (0.0, 0.0);
         mission.refresh_squad_ap();
         mission
     }
@@ -815,7 +909,11 @@ impl TacticalMission {
         }
     }
 
-    pub fn apply_mission_outcome(&self, cell: &mut CellState) -> String {
+    pub fn apply_mission_outcome(&mut self, cell: &mut CellState) -> String {
+        if self.outcome == MissionOutcome::Active || self.outcome_recorded {
+            return String::new();
+        }
+        self.outcome_recorded = true;
         cell.inventory.explosives = self.explosives_left;
         cell.inventory.medkits = self.medkits_left;
 
@@ -835,6 +933,19 @@ impl TacticalMission {
             }
         }
 
+        if let Some(ref did) = self.directive_id {
+            if let Some(dir) = cell.directives.iter_mut().find(|d| &d.id == did) {
+                match self.outcome {
+                    MissionOutcome::Victory => dir.status = DirectiveStatus::Completed,
+                    MissionOutcome::CommanderHitFailed | MissionOutcome::SquadWipedFailed => {
+                        dir.status = DirectiveStatus::Failed;
+                    }
+                    MissionOutcome::Escaped => dir.status = DirectiveStatus::Escaped,
+                    MissionOutcome::Active => {}
+                }
+            }
+        }
+
         match self.outcome {
             MissionOutcome::Victory => {
                 cell.missions_won += 1;
@@ -842,7 +953,7 @@ impl TacticalMission {
                 cell.resources.alloys += self.loot_alloys;
                 cell.resources.electronics += self.loot_tech;
                 cell.resources.intel += self.loot_intel;
-                cell.resources.regional_spec += 1;
+                cell.resources.regional_spec += self.loot_regional_spec;
                 cell.heal_roster_at_base();
                 format!(
                     "Mission Complete! +{} Salvage, +{} Alloys, +{} Tech, +{} Intel",
@@ -944,5 +1055,31 @@ mod tests {
             mission.end_player_turn();
         }
         assert_eq!(mission.outcome, MissionOutcome::CommanderHitFailed);
+    }
+
+    #[test]
+    fn directive_mission_staging_and_ironman_serialization_work() {
+        let hb = GeoPoint {
+            lat: 51.5074,
+            lon: -0.1278,
+        };
+        let pool = crate::state::generate_initial_recruit_pool(hb, 3);
+        let recruits = pool.into_iter().take(4).collect();
+        let now = 1_760_000_000;
+        let mut cell = CellState::create_new_cell("Ironman-01".to_string(), hb, recruits, now);
+        let dir = cell.directives[0].clone();
+        cell.current_gps = dir.start_gps;
+        let ids: Vec<String> = cell.operatives.iter().map(|o| o.id.clone()).collect();
+
+        let mission = TacticalMission::from_directive(&dir, &ids, &cell);
+        assert_eq!(mission.origin, dir.start_gps);
+        assert_eq!(mission.operatives.len(), 4);
+        assert_eq!(mission.directive_id.as_deref(), Some(dir.id.as_str()));
+
+        cell.active_mission = Some(mission);
+        let json = serde_json::to_string(&cell).expect("serialize");
+        let restored: CellState = serde_json::from_str(&json).expect("deserialize");
+        assert!(restored.active_mission.is_some());
+        assert_eq!(restored.active_mission.unwrap().codename, dir.codename);
     }
 }

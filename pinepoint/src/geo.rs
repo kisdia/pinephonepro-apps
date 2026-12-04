@@ -241,6 +241,45 @@ pub fn poll_modem_gps() -> Option<GeoPoint> {
     }
 }
 
+/// 8-wind compass bearing from `from` toward `to`.
+pub fn bearing_cardinal(from: GeoPoint, to: GeoPoint) -> &'static str {
+    let (dx, dy) = local_offset_meters(from, to);
+    if dx.abs() < 0.1 && dy.abs() < 0.1 {
+        return "HERE";
+    }
+    let deg = dx.atan2(dy).to_degrees().rem_euclid(360.0);
+    let idx = (((deg + 22.5) / 45.0).floor() as usize) % 8;
+    const DIRS: [&str; 8] = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
+    DIRS[idx]
+}
+
+/// Format distance in meters (`< 1 km`) or kilometers (`>= 1 km`).
+pub fn format_distance(meters: f64) -> String {
+    if meters < 1000.0 {
+        format!("{:.0} m", meters.max(0.0))
+    } else {
+        format!("{:.1} km", meters / 1000.0)
+    }
+}
+
+/// Format a remaining duration in seconds cleanly for mobile labels.
+pub fn format_countdown(remaining_secs: u64) -> String {
+    if remaining_secs == 0 {
+        "Expired".to_string()
+    } else if remaining_secs >= 86_400 {
+        let d = remaining_secs / 86_400;
+        let h = (remaining_secs % 86_400) / 3600;
+        format!("{d}d {h}h")
+    } else if remaining_secs >= 3600 {
+        let h = remaining_secs / 3600;
+        let m = (remaining_secs % 3600) / 60;
+        format!("{h}h {m}m")
+    } else {
+        let m = (remaining_secs / 60).max(1);
+        format!("{m}m")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

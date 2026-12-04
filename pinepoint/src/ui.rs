@@ -1,4 +1,4 @@
-//! Fast native Rust GTK4 + Libadwaita + Cairo 2D tactical UI for PinePoint.
+//! Fast native Rust GTK4 + Libadwaita + Cairo 2D UI for PinePoint.
 
 use adw::prelude::*;
 use gtk4::{cairo, gdk, gio, glib, pango};
@@ -8,14 +8,21 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
-use crate::geo::{detect_region, offset_point, poll_modem_gps, GeoPoint};
+use crate::geo::{
+    bearing_cardinal, detect_region, format_countdown, format_distance, haversine_meters,
+    offset_point, poll_modem_gps, GeoPoint,
+};
 use crate::osm::{fetch_tile_async, load_stylized_tile_surface, tile_cache_path};
-use crate::state::{load_state, save_state, CellState};
+use crate::state::{
+    delete_save, generate_initial_recruit_pool, load_existing_cell, now_unix_secs, save_state,
+    CellState, DirectiveStatus, Operative, PinePointDirective, INITIAL_TEAM_SIZE,
+    MISSION_START_RADIUS_M, OUTPOST_MIN_SPACING_M,
+};
 use crate::sync::{
     apply_sync_outcome, connect_sync_peer, host_sync_once, SyncPayload, DEFAULT_SYNC_PORT,
 };
 use crate::tactical::{
-    CoverKind, MissionKind, MissionOutcome, TacticalMission, ENGAGEMENT_HALF_M, GRID_SIZE,
+    CoverKind, MissionOutcome, TacticalMission, ENGAGEMENT_HALF_M, GRID_SIZE,
 };
 
 thread_local! {
@@ -39,9 +46,38 @@ const OSM_ZOOM: u32 = 17;
 struct PinePointInner {
     window: adw::ApplicationWindow,
     toast_overlay: adw::ToastOverlay,
+    root_stack: gtk4::Stack,
     view_stack: adw::ViewStack,
+    mission_stack: gtk4::Stack,
 
-    // Mission tab
+    // Title screen
+    title_summary_lbl: gtk4::Label,
+    title_primary_btn: gtk4::Button,
+
+    // Base creation screen
+    create_name_entry: gtk4::Entry,
+    create_gps_lbl: gtk4::Label,
+    create_recruits_hdr: gtk4::Label,
+    create_listbox: gtk4::ListBox,
+    create_gps: GeoPoint,
+    recruit_pool: Vec<Operative>,
+    selected_recruit_indices: Vec<usize>,
+    recruit_seed: u64,
+
+    // Directives list (Mission subpage 1)
+    dir_gps_lbl: gtk4::Label,
+    dir_refresh_lbl: gtk4::Label,
+    directives_box: gtk4::Box,
+
+    // Squad staging (Mission subpage 2)
+    stage_title_lbl: gtk4::Label,
+    stage_brief_lbl: gtk4::Label,
+    stage_team_hdr: gtk4::Label,
+    stage_listbox: gtk4::ListBox,
+    staging_directive_id: Option<String>,
+    staging_op_ids: Vec<String>,
+
+    // Tactical mission (Mission subpage 3)
     mission_banner_lbl: gtk4::Label,
     cmd_pill: gtk4::Label,
     canvas: gtk4::DrawingArea,
@@ -49,27 +85,31 @@ struct PinePointInner {
     gps_lbl: gtk4::Label,
     blast_btn: gtk4::Button,
     heal_btn: gtk4::Button,
+    finish_op_btn: gtk4::Button,
 
-    // Base tab
+    // Base & Outposts tab
     region_lbl: gtk4::Label,
     home_lbl: gtk4::Label,
+    outpost_name_entry: gtk4::Entry,
+    outposts_hdr: gtk4::Label,
+    outposts_listbox: gtk4::ListBox,
     res_lbl: gtk4::Label,
     inv_lbl: gtk4::Label,
-    mission_dropdown: gtk4::DropDown,
 
     // Squad tab
+    squad_hdr_lbl: gtk4::Label,
     squad_listbox: gtk4::ListBox,
 
-    // Sync tab
+    // Sync & Ironman tab
     sync_gps_lbl: gtk4::Label,
     peer_entry: gtk4::Entry,
     sync_status_lbl: gtk4::Label,
 
-    // Campaign & Tactical state
-    cell: CellState,
-    mission: TacticalMission,
+    // Campaign & Ironman state
+    cell: Option<CellState>,
     tile_surfaces: HashMap<(u32, u32, u32), Option<cairo::ImageSurface>>,
     inflight_tiles: Arc<Mutex<HashSet<(u32, u32, u32)>>>,
+    updating_ui: bool,
     cleaned_up: bool,
 }
 
@@ -78,10 +118,52 @@ pub struct PinePointState {
     inner: Rc<RefCell<PinePointInner>>,
 }
 
+struct BuildWidgets {
+    title_primary_btn: gtk4::Button,
+    create_back_btn: gtk4::Button,
+    create_gps_btn: gtk4::Button,
+    create_reroll_btn: gtk4::Button,
+    create_confirm_btn: gtk4::Button,
+    dir_gps_btn: gtk4::Button,
+    stage_back_btn: gtk4::Button,
+    stage_deploy_btn: gtk4::Button,
+    shoot_btn: gtk4::Button,
+    blast_btn: gtk4::Button,
+    obj_btn: gtk4::Button,
+    heal_btn: gtk4::Button,
+    ow_btn: gtk4::Button,
+    end_btn: gtk4::Button,
+    finish_op_btn: gtk4::Button,
+    gps_fix_btn: gtk4::Button,
+    step_n: gtk4::Button,
+    step_s: gtk4::Button,
+    step_w: gtk4::Button,
+    step_e: gtk4::Button,
+    base_gps_btn: gtk4::Button,
+    scavenge_btn: gtk4::Button,
+    add_outpost_btn: gtk4::Button,
+    craft_exp_btn: gtk4::Button,
+    craft_med_btn: gtk4::Button,
+    craft_sig_btn: gtk4::Button,
+    recruit_btn: gtk4::Button,
+    host_sync_btn: gtk4::Button,
+    conn_sync_btn: gtk4::Button,
+    abandon_btn: gtk4::Button,
+}
+
 impl PinePointState {
     pub fn new(app: &adw::Application) -> Self {
-        let cell = load_state();
-        let mission = TacticalMission::new(MissionKind::Sabotage, &cell);
+        let mut loaded_cell = load_existing_cell();
+        if let Some(ref mut c) = loaded_cell {
+            if c.refresh_weekly_directives(now_unix_secs()) {
+                let _ = save_state(c);
+            }
+        }
+        let default_gps = loaded_cell
+            .as_ref()
+            .map(|c| c.current_gps)
+            .unwrap_or_default();
+        let initial_pool = generate_initial_recruit_pool(default_gps, now_unix_secs());
 
         let window = adw::ApplicationWindow::builder()
             .application(app)
@@ -94,9 +176,123 @@ impl PinePointState {
         let toast_overlay = adw::ToastOverlay::new();
         window.set_content(Some(&toast_overlay));
 
-        let toolbar = adw::ToolbarView::new();
-        toast_overlay.set_child(Some(&toolbar));
+        let root_stack = gtk4::Stack::new();
+        root_stack.set_hhomogeneous(false);
+        root_stack.set_vhomogeneous(false);
+        toast_overlay.set_child(Some(&root_stack));
 
+        // ================= SCREEN 1: TITLE SCREEN =================
+        let title_scroll = gtk4::ScrolledWindow::new();
+        title_scroll.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
+        let title_box = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+        title_box.set_margin_top(18);
+        title_box.set_margin_bottom(18);
+        title_box.set_margin_start(12);
+        title_box.set_margin_end(12);
+
+        let hero_box = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+        hero_box.add_css_class("pp-hero");
+        let hero_title = gtk4::Label::new(Some("PINEPOINT"));
+        hero_title.set_xalign(0.0);
+        hero_title.add_css_class("pp-title");
+        let hero_sub = gtk4::Label::new(Some(
+            "GPS Resistance Command · Encrypted Uplink from Secret HQ Pine Point",
+        ));
+        hero_sub.set_xalign(0.0);
+        hero_sub.set_wrap(true);
+        hero_sub.set_wrap_mode(pango::WrapMode::WordChar);
+        hero_sub.add_css_class("pp-subtitle");
+        let ironman_pill = gtk4::Label::new(Some("MANDATORY IRONMAN · SINGLE AUTOSAVE"));
+        ironman_pill.set_xalign(0.0);
+        ironman_pill.add_css_class("tc-pill");
+        ironman_pill.add_css_class("pp-pill-info");
+        hero_box.append(&hero_title);
+        hero_box.append(&hero_sub);
+        hero_box.append(&ironman_pill);
+        title_box.append(&hero_box);
+
+        let title_summary_lbl = gtk4::Label::new(None);
+        title_summary_lbl.set_xalign(0.0);
+        title_summary_lbl.set_wrap(true);
+        title_summary_lbl.set_wrap_mode(pango::WrapMode::WordChar);
+        title_summary_lbl.add_css_class("tc-card");
+        title_box.append(&title_summary_lbl);
+
+        let title_meta_lbl = gtk4::Label::new(Some(
+            "Every action autosaves to one cell file with no reloading. Walk physically to mission coordinates within range of your Home Base or Outposts to deploy.",
+        ));
+        title_meta_lbl.set_xalign(0.0);
+        title_meta_lbl.set_wrap(true);
+        title_meta_lbl.set_wrap_mode(pango::WrapMode::WordChar);
+        title_meta_lbl.add_css_class("tc-log");
+        title_box.append(&title_meta_lbl);
+
+        let title_primary_btn = gtk4::Button::with_label("Start New Cell");
+        title_primary_btn.add_css_class("suggested-action");
+        title_primary_btn.add_css_class("pill");
+        title_box.append(&title_primary_btn);
+
+        title_scroll.set_child(Some(&title_box));
+        root_stack.add_named(&title_scroll, Some("title"));
+
+        // ================= SCREEN 2: BASE CREATION =================
+        let create_scroll = gtk4::ScrolledWindow::new();
+        create_scroll.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
+        let create_box = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+        create_box.set_margin_top(10);
+        create_box.set_margin_bottom(16);
+        create_box.set_margin_start(10);
+        create_box.set_margin_end(10);
+
+        let create_hdr_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        let create_back_btn = gtk4::Button::with_label("Back");
+        let create_hdr_lbl = gtk4::Label::new(Some("Initialize Resistance Cell"));
+        create_hdr_lbl.set_hexpand(true);
+        create_hdr_lbl.set_xalign(0.0);
+        create_hdr_lbl.add_css_class("heading");
+        create_hdr_row.append(&create_back_btn);
+        create_hdr_row.append(&create_hdr_lbl);
+        create_box.append(&create_hdr_row);
+
+        let create_name_entry = gtk4::Entry::new();
+        create_name_entry.set_text("Vanguard-01");
+        create_name_entry.set_placeholder_text(Some("Resistance Cell / Base Name"));
+        create_box.append(&create_name_entry);
+
+        let create_gps_lbl = gtk4::Label::new(None);
+        create_gps_lbl.set_xalign(0.0);
+        create_gps_lbl.set_wrap(true);
+        create_gps_lbl.set_wrap_mode(pango::WrapMode::WordChar);
+        create_gps_lbl.add_css_class("tc-card");
+        create_box.append(&create_gps_lbl);
+
+        let create_gps_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        create_gps_row.set_homogeneous(true);
+        let create_gps_btn = gtk4::Button::with_label("Acquire GPS Fix");
+        let create_reroll_btn = gtk4::Button::with_label("Reroll Recruits");
+        create_gps_row.append(&create_gps_btn);
+        create_gps_row.append(&create_reroll_btn);
+        create_box.append(&create_gps_row);
+
+        let create_recruits_hdr = gtk4::Label::new(Some("Founding Operatives (4 / 4)"));
+        create_recruits_hdr.set_xalign(0.0);
+        create_recruits_hdr.add_css_class("heading");
+        create_box.append(&create_recruits_hdr);
+
+        let create_listbox = gtk4::ListBox::new();
+        create_listbox.set_selection_mode(gtk4::SelectionMode::None);
+        create_listbox.add_css_class("boxed-list");
+        create_box.append(&create_listbox);
+
+        let create_confirm_btn = gtk4::Button::with_label("Initialize Home Base Here");
+        create_confirm_btn.add_css_class("suggested-action");
+        create_box.append(&create_confirm_btn);
+
+        create_scroll.set_child(Some(&create_box));
+        root_stack.add_named(&create_scroll, Some("create"));
+
+        // ================= SCREEN 3: ACTIVE GAME SHELL =================
+        let toolbar = adw::ToolbarView::new();
         let header = adw::HeaderBar::new();
         let title_w = adw::WindowTitle::new("PinePoint", "Central Command Uplink");
         header.set_title_widget(Some(&title_w));
@@ -112,7 +308,96 @@ impl PinePointState {
         switcher.set_reveal(true);
         toolbar.add_bottom_bar(&switcher);
 
-        // ================= TAB 1: MISSION =================
+        // --- TAB 1: MISSION (Directives / Staging / Tactical) ---
+        let mission_stack = gtk4::Stack::new();
+        mission_stack.set_hhomogeneous(false);
+        mission_stack.set_vhomogeneous(false);
+
+        // Subpage 1A: Pine Point Directives Board
+        let dir_scroll = gtk4::ScrolledWindow::new();
+        dir_scroll.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
+        let dir_outer = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+        dir_outer.set_margin_top(8);
+        dir_outer.set_margin_bottom(12);
+        dir_outer.set_margin_start(8);
+        dir_outer.set_margin_end(8);
+
+        let dir_top_card = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+        dir_top_card.add_css_class("tc-banner");
+        let dir_hdr_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        let dir_title = gtk4::Label::new(Some("Pine Point Directives"));
+        dir_title.set_hexpand(true);
+        dir_title.set_xalign(0.0);
+        dir_title.add_css_class("heading");
+        let dir_gps_btn = gtk4::Button::with_label("GPS");
+        dir_gps_btn.add_css_class("tc-btn");
+        dir_hdr_row.append(&dir_title);
+        dir_hdr_row.append(&dir_gps_btn);
+        dir_top_card.append(&dir_hdr_row);
+
+        let dir_gps_lbl = gtk4::Label::new(None);
+        dir_gps_lbl.set_xalign(0.0);
+        dir_gps_lbl.set_wrap(true);
+        dir_gps_lbl.set_wrap_mode(pango::WrapMode::WordChar);
+        dir_gps_lbl.add_css_class("tc-log");
+        dir_top_card.append(&dir_gps_lbl);
+
+        let dir_refresh_lbl = gtk4::Label::new(None);
+        dir_refresh_lbl.set_xalign(0.0);
+        dir_refresh_lbl.add_css_class("tc-log");
+        dir_top_card.append(&dir_refresh_lbl);
+        dir_outer.append(&dir_top_card);
+
+        let directives_box = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+        dir_outer.append(&directives_box);
+        dir_scroll.set_child(Some(&dir_outer));
+        mission_stack.add_named(&dir_scroll, Some("directives"));
+
+        // Subpage 1B: Squad Selection / Staging
+        let stage_scroll = gtk4::ScrolledWindow::new();
+        stage_scroll.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
+        let stage_box = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+        stage_box.set_margin_top(8);
+        stage_box.set_margin_bottom(14);
+        stage_box.set_margin_start(10);
+        stage_box.set_margin_end(10);
+
+        let stage_hdr_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        let stage_back_btn = gtk4::Button::with_label("Back");
+        let stage_title_lbl = gtk4::Label::new(Some("Mission Staging"));
+        stage_title_lbl.set_hexpand(true);
+        stage_title_lbl.set_xalign(0.0);
+        stage_title_lbl.set_ellipsize(pango::EllipsizeMode::End);
+        stage_title_lbl.add_css_class("heading");
+        stage_hdr_row.append(&stage_back_btn);
+        stage_hdr_row.append(&stage_title_lbl);
+        stage_box.append(&stage_hdr_row);
+
+        let stage_brief_lbl = gtk4::Label::new(None);
+        stage_brief_lbl.set_xalign(0.0);
+        stage_brief_lbl.set_wrap(true);
+        stage_brief_lbl.set_wrap_mode(pango::WrapMode::WordChar);
+        stage_brief_lbl.add_css_class("tc-card");
+        stage_box.append(&stage_brief_lbl);
+
+        let stage_team_hdr = gtk4::Label::new(Some("Select Strike Team (0 / 4)"));
+        stage_team_hdr.set_xalign(0.0);
+        stage_team_hdr.add_css_class("heading");
+        stage_box.append(&stage_team_hdr);
+
+        let stage_listbox = gtk4::ListBox::new();
+        stage_listbox.set_selection_mode(gtk4::SelectionMode::None);
+        stage_listbox.add_css_class("boxed-list");
+        stage_box.append(&stage_listbox);
+
+        let stage_deploy_btn = gtk4::Button::with_label("Deploy Tactical Squad");
+        stage_deploy_btn.add_css_class("suggested-action");
+        stage_box.append(&stage_deploy_btn);
+
+        stage_scroll.set_child(Some(&stage_box));
+        mission_stack.add_named(&stage_scroll, Some("staging"));
+
+        // Subpage 1C: Tactical Map
         let m_scroll = gtk4::ScrolledWindow::new();
         m_scroll.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
         let m_box = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
@@ -123,7 +408,7 @@ impl PinePointState {
 
         let top_bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
         top_bar.add_css_class("tc-banner");
-        let mission_banner_lbl = gtk4::Label::new(Some("Turn 1 · Sabotage"));
+        let mission_banner_lbl = gtk4::Label::new(Some("No Active Operation"));
         mission_banner_lbl.set_hexpand(true);
         mission_banner_lbl.set_xalign(0.0);
         mission_banner_lbl.set_ellipsize(pango::EllipsizeMode::End);
@@ -141,7 +426,6 @@ impl PinePointState {
         canvas.add_css_class("tc-canvas");
         m_box.append(&canvas);
 
-        // Tactical action row (5 compact buttons <= 360px)
         let act_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
         act_row.set_homogeneous(true);
         let shoot_btn = gtk4::Button::with_label("Shoot");
@@ -163,7 +447,6 @@ impl PinePointState {
         }
         m_box.append(&act_row);
 
-        // GPS & Walk-Sim bar
         let gps_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
         let gps_fix_btn = gtk4::Button::with_label("GPS");
         gps_fix_btn.add_css_class("tc-btn");
@@ -193,15 +476,22 @@ impl PinePointState {
         log_lbl.add_css_class("tc-log");
         m_box.append(&log_lbl);
 
+        let finish_op_btn = gtk4::Button::with_label("Return to Pine Point Directives");
+        finish_op_btn.add_css_class("suggested-action");
+        finish_op_btn.set_visible(false);
+        m_box.append(&finish_op_btn);
+
         m_scroll.set_child(Some(&m_box));
+        mission_stack.add_named(&m_scroll, Some("tactical"));
+
         view_stack.add_titled_with_icon(
-            &m_scroll,
+            &mission_stack,
             Some("mission"),
             "Mission",
             "find-location-symbolic",
         );
 
-        // ================= TAB 2: HOME BASE & LAUNCH =================
+        // --- TAB 2: HOME BASE, OUTPOSTS & WORKSHOP ---
         let b_scroll = gtk4::ScrolledWindow::new();
         b_scroll.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
         let b_box = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
@@ -217,7 +507,7 @@ impl PinePointState {
         region_lbl.add_css_class("tc-card");
         b_box.append(&region_lbl);
 
-        let home_lbl = gtk4::Label::new(Some("Home Base: Not set yet"));
+        let home_lbl = gtk4::Label::new(Some("Home Base"));
         home_lbl.set_xalign(0.0);
         home_lbl.set_wrap(true);
         home_lbl.set_wrap_mode(pango::WrapMode::WordChar);
@@ -226,12 +516,41 @@ impl PinePointState {
 
         let base_btns = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
         base_btns.set_homogeneous(true);
-        let set_home_btn = gtk4::Button::with_label("Set Home Base");
-        set_home_btn.add_css_class("suggested-action");
+        let base_gps_btn = gtk4::Button::with_label("Update GPS");
+        base_gps_btn.add_css_class("suggested-action");
         let scavenge_btn = gtk4::Button::with_label("Scavenge Area");
-        base_btns.append(&set_home_btn);
+        base_btns.append(&base_gps_btn);
         base_btns.append(&scavenge_btn);
         b_box.append(&base_btns);
+
+        let outposts_hdr = gtk4::Label::new(Some("Outposts (0)"));
+        outposts_hdr.set_xalign(0.0);
+        outposts_hdr.add_css_class("heading");
+        b_box.append(&outposts_hdr);
+
+        let outpost_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        let outpost_name_entry = gtk4::Entry::new();
+        outpost_name_entry.set_hexpand(true);
+        outpost_name_entry.set_placeholder_text(Some("Outpost Name"));
+        let add_outpost_btn = gtk4::Button::with_label("Add Here");
+        outpost_row.append(&outpost_name_entry);
+        outpost_row.append(&add_outpost_btn);
+        b_box.append(&outpost_row);
+
+        let outpost_cost_lbl = gtk4::Label::new(Some(&format!(
+            "Expands Pine Point mission range at new GPS (>= {:.0}m spacing · 12 Salv, 4 Tech).",
+            OUTPOST_MIN_SPACING_M
+        )));
+        outpost_cost_lbl.set_xalign(0.0);
+        outpost_cost_lbl.set_wrap(true);
+        outpost_cost_lbl.set_wrap_mode(pango::WrapMode::WordChar);
+        outpost_cost_lbl.add_css_class("tc-log");
+        b_box.append(&outpost_cost_lbl);
+
+        let outposts_listbox = gtk4::ListBox::new();
+        outposts_listbox.set_selection_mode(gtk4::SelectionMode::None);
+        outposts_listbox.add_css_class("boxed-list");
+        b_box.append(&outposts_listbox);
 
         let res_lbl = gtk4::Label::new(Some("Resources"));
         res_lbl.set_xalign(0.0);
@@ -260,35 +579,10 @@ impl PinePointState {
         craft_row.append(&craft_sig_btn);
         b_box.append(&craft_row);
 
-        let launch_hdr = gtk4::Label::new(Some("Pine Point Directives"));
-        launch_hdr.set_xalign(0.0);
-        launch_hdr.add_css_class("heading");
-        b_box.append(&launch_hdr);
-
-        let lore_lbl = gtk4::Label::new(Some(
-            "Encrypted missions broadcast by Pine Point, the secret central command.",
-        ));
-        lore_lbl.set_xalign(0.0);
-        lore_lbl.set_wrap(true);
-        lore_lbl.set_wrap_mode(pango::WrapMode::WordChar);
-        lore_lbl.add_css_class("dim-label");
-        b_box.append(&lore_lbl);
-
-        let launch_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-        let mission_names: Vec<&str> = MissionKind::ALL.iter().map(|k| k.label()).collect();
-        let mission_model = gtk4::StringList::new(&mission_names);
-        let mission_dropdown = gtk4::DropDown::new(Some(mission_model), gtk4::Expression::NONE);
-        mission_dropdown.set_hexpand(true);
-        let deploy_btn = gtk4::Button::with_label("Deploy");
-        deploy_btn.add_css_class("suggested-action");
-        launch_row.append(&mission_dropdown);
-        launch_row.append(&deploy_btn);
-        b_box.append(&launch_row);
-
         b_scroll.set_child(Some(&b_box));
         view_stack.add_titled_with_icon(&b_scroll, Some("base"), "Base", "go-home-symbolic");
 
-        // ================= TAB 3: SQUAD =================
+        // --- TAB 3: SQUAD ---
         let s_scroll = gtk4::ScrolledWindow::new();
         s_scroll.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
         let s_box = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
@@ -296,6 +590,11 @@ impl PinePointState {
         s_box.set_margin_bottom(14);
         s_box.set_margin_start(10);
         s_box.set_margin_end(10);
+
+        let squad_hdr_lbl = gtk4::Label::new(Some("Squad Deployment Cap: 4"));
+        squad_hdr_lbl.set_xalign(0.0);
+        squad_hdr_lbl.add_css_class("heading");
+        s_box.append(&squad_hdr_lbl);
 
         let recruit_btn = gtk4::Button::with_label("Recruit Local Operative (10 Intel + 1 Reg)");
         recruit_btn.add_css_class("suggested-action");
@@ -314,7 +613,7 @@ impl PinePointState {
             "system-users-symbolic",
         );
 
-        // ================= TAB 4: PROXIMITY SYNC =================
+        // --- TAB 4: PROXIMITY SYNC & IRONMAN ---
         let y_scroll = gtk4::ScrolledWindow::new();
         y_scroll.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
         let y_box = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
@@ -350,6 +649,25 @@ impl PinePointState {
         sync_status_lbl.add_css_class("dim-label");
         y_box.append(&sync_status_lbl);
 
+        let danger_box = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+        danger_box.add_css_class("pp-danger-card");
+        let danger_hdr = gtk4::Label::new(Some("Ironman Cell — Danger Zone"));
+        danger_hdr.set_xalign(0.0);
+        danger_hdr.add_css_class("heading");
+        let danger_desc = gtk4::Label::new(Some(
+            "Single-cell Ironman save is locked on. Abandoning erases all bases, outposts, resources & operatives so you can initialize a new cell.",
+        ));
+        danger_desc.set_xalign(0.0);
+        danger_desc.set_wrap(true);
+        danger_desc.set_wrap_mode(pango::WrapMode::WordChar);
+        danger_desc.add_css_class("tc-log");
+        let abandon_btn = gtk4::Button::with_label("Abandon Cell & Start Over");
+        abandon_btn.add_css_class("destructive-action");
+        danger_box.append(&danger_hdr);
+        danger_box.append(&danger_desc);
+        danger_box.append(&abandon_btn);
+        y_box.append(&danger_box);
+
         y_scroll.set_child(Some(&y_box));
         view_stack.add_titled_with_icon(
             &y_scroll,
@@ -358,11 +676,35 @@ impl PinePointState {
             "network-wireless-symbolic",
         );
 
+        root_stack.add_named(&toolbar, Some("game"));
+        root_stack.set_visible_child_name("title");
+
         let state = Self {
             inner: Rc::new(RefCell::new(PinePointInner {
                 window,
                 toast_overlay,
+                root_stack,
                 view_stack,
+                mission_stack,
+                title_summary_lbl,
+                title_primary_btn,
+                create_name_entry,
+                create_gps_lbl,
+                create_recruits_hdr,
+                create_listbox,
+                create_gps: default_gps,
+                recruit_pool: initial_pool,
+                selected_recruit_indices: vec![0, 1, 2, 3],
+                recruit_seed: now_unix_secs(),
+                dir_gps_lbl,
+                dir_refresh_lbl,
+                directives_box,
+                stage_title_lbl,
+                stage_brief_lbl,
+                stage_team_hdr,
+                stage_listbox,
+                staging_directive_id: None,
+                staging_op_ids: Vec::new(),
                 mission_banner_lbl,
                 cmd_pill,
                 canvas,
@@ -370,45 +712,60 @@ impl PinePointState {
                 gps_lbl,
                 blast_btn,
                 heal_btn,
+                finish_op_btn,
                 region_lbl,
                 home_lbl,
+                outpost_name_entry,
+                outposts_hdr,
+                outposts_listbox,
                 res_lbl,
                 inv_lbl,
-                mission_dropdown,
+                squad_hdr_lbl,
                 squad_listbox,
                 sync_gps_lbl,
                 peer_entry,
                 sync_status_lbl,
-                cell,
-                mission,
+                cell: loaded_cell,
                 tile_surfaces: HashMap::new(),
                 inflight_tiles: Arc::new(Mutex::new(HashSet::new())),
+                updating_ui: false,
                 cleaned_up: false,
             })),
         };
 
-        state.setup_signals(
+        let widgets = BuildWidgets {
+            title_primary_btn: state.inner.borrow().title_primary_btn.clone(),
+            create_back_btn,
+            create_gps_btn,
+            create_reroll_btn,
+            create_confirm_btn,
+            dir_gps_btn,
+            stage_back_btn,
+            stage_deploy_btn,
             shoot_btn,
-            blast_btn_handle(&state),
+            blast_btn: state.inner.borrow().blast_btn.clone(),
             obj_btn,
-            heal_btn_handle(&state),
+            heal_btn: state.inner.borrow().heal_btn.clone(),
             ow_btn,
             end_btn,
+            finish_op_btn: state.inner.borrow().finish_op_btn.clone(),
             gps_fix_btn,
             step_n,
             step_s,
             step_w,
             step_e,
-            set_home_btn,
+            base_gps_btn,
             scavenge_btn,
+            add_outpost_btn,
             craft_exp_btn,
             craft_med_btn,
             craft_sig_btn,
-            deploy_btn,
             recruit_btn,
             host_sync_btn,
             conn_sync_btn,
-        );
+            abandon_btn,
+        };
+        state.setup_signals(widgets);
         state.refresh_all_ui();
         state
     }
@@ -417,231 +774,273 @@ impl PinePointState {
         self.inner.borrow().window.present();
     }
 
-    fn setup_signals(
-        &self,
-        shoot_btn: gtk4::Button,
-        blast_btn: gtk4::Button,
-        obj_btn: gtk4::Button,
-        heal_btn: gtk4::Button,
-        ow_btn: gtk4::Button,
-        end_btn: gtk4::Button,
-        gps_fix_btn: gtk4::Button,
-        step_n: gtk4::Button,
-        step_s: gtk4::Button,
-        step_w: gtk4::Button,
-        step_e: gtk4::Button,
-        set_home_btn: gtk4::Button,
-        scavenge_btn: gtk4::Button,
-        craft_exp_btn: gtk4::Button,
-        craft_med_btn: gtk4::Button,
-        craft_sig_btn: gtk4::Button,
-        deploy_btn: gtk4::Button,
-        recruit_btn: gtk4::Button,
-        host_sync_btn: gtk4::Button,
-        conn_sync_btn: gtk4::Button,
-    ) {
+    fn setup_signals(&self, w: BuildWidgets) {
         let (window, canvas) = {
             let inner = self.inner.borrow();
             (inner.window.clone(), inner.canvas.clone())
         };
-        let canvas_tl = canvas.clone();
-        TILE_CANVAS_CB.with(|slot| *slot.borrow_mut() = Some(canvas_tl));
+        TILE_CANVAS_CB.with(|slot| *slot.borrow_mut() = Some(canvas.clone()));
 
-        // Cairo tactical map + stylized OSM tile rendering
-        let s_draw = self.clone();
-        canvas.set_draw_func(move |_da, cr, w, h| {
-            s_draw.draw_tactical_map(cr, f64::from(w), f64::from(h));
+        // Title primary action: Continue existing Ironman cell OR Start New Cell creation
+        let s = self.clone();
+        w.title_primary_btn.connect_clicked(move |_| {
+            s.handle_title_primary();
         });
 
-        // Direct tap on tactical grid
+        let s = self.clone();
+        w.create_back_btn.connect_clicked(move |_| {
+            s.inner.borrow().root_stack.set_visible_child_name("title");
+            s.refresh_all_ui();
+        });
+
+        let s = self.clone();
+        w.create_gps_btn.connect_clicked(move |_| {
+            s.poll_gps_into_ui(true);
+        });
+
+        let s = self.clone();
+        w.create_reroll_btn.connect_clicked(move |_| {
+            {
+                let mut inner = s.inner.borrow_mut();
+                inner.recruit_seed = inner.recruit_seed.wrapping_add(1);
+                inner.recruit_pool =
+                    generate_initial_recruit_pool(inner.create_gps, inner.recruit_seed);
+                inner.selected_recruit_indices = vec![0, 1, 2, 3];
+            }
+            s.refresh_create_ui();
+        });
+
+        let s = self.clone();
+        w.create_confirm_btn.connect_clicked(move |_| {
+            s.confirm_create_cell();
+        });
+
+        // Directives & Staging controls
+        let s = self.clone();
+        w.dir_gps_btn.connect_clicked(move |_| {
+            s.poll_gps_into_ui(false);
+        });
+
+        let s = self.clone();
+        w.stage_back_btn.connect_clicked(move |_| {
+            s.inner
+                .borrow()
+                .mission_stack
+                .set_visible_child_name("directives");
+            s.refresh_directives_ui();
+        });
+
+        let s = self.clone();
+        w.stage_deploy_btn.connect_clicked(move |_| {
+            s.deploy_staged_mission();
+        });
+
+        // Cairo tactical map + tap
+        let s_draw = self.clone();
+        canvas.set_draw_func(move |_da, cr, width, height| {
+            s_draw.draw_tactical_map(cr, f64::from(width), f64::from(height));
+        });
+
         let click = gtk4::GestureClick::new();
         let s_tap = self.clone();
         let canvas_c = canvas.clone();
         click.connect_released(move |_, _, x, y| {
-            let w = f64::from(canvas_c.width()).max(1.0);
-            let h = f64::from(canvas_c.height()).max(1.0);
-            let gx = ((x / w) * GRID_SIZE as f64).floor() as usize;
-            let gy = ((y / h) * GRID_SIZE as f64).floor() as usize;
+            let cw = f64::from(canvas_c.width()).max(1.0);
+            let ch = f64::from(canvas_c.height()).max(1.0);
+            let gx = ((x / cw) * GRID_SIZE as f64).floor() as usize;
+            let gy = ((y / ch) * GRID_SIZE as f64).floor() as usize;
             {
                 let mut inner = s_tap.inner.borrow_mut();
-                inner.mission.select_tile_or_act(gx, gy);
+                if let Some(ref mut cell) = inner.cell {
+                    if let Some(ref mut m) = cell.active_mission {
+                        m.select_tile_or_act(gx, gy);
+                    }
+                }
             }
             s_tap.after_mission_action();
         });
         canvas.add_controller(click);
 
         let s = self.clone();
-        shoot_btn.connect_clicked(move |_| {
+        w.shoot_btn.connect_clicked(move |_| {
             {
                 let mut inner = s.inner.borrow_mut();
-                let (ox, oy) = {
-                    let op = &inner.mission.operatives[inner.mission.selected_op];
-                    (op.x as i32, op.y as i32)
-                };
-                let nearest = inner
-                    .mission
-                    .enemies
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, e)| e.alive)
-                    .min_by_key(|(_, e)| (e.x as i32 - ox).abs() + (e.y as i32 - oy).abs())
-                    .map(|(i, _)| i);
-                if let Some(idx) = nearest {
-                    inner.mission.shoot_enemy(idx);
-                } else {
-                    inner.mission.last_log = "No living hostiles left!".to_string();
+                if let Some(ref mut cell) = inner.cell {
+                    if let Some(ref mut m) = cell.active_mission {
+                        let (ox, oy) = {
+                            let op = &m.operatives[m.selected_op];
+                            (op.x as i32, op.y as i32)
+                        };
+                        let nearest = m
+                            .enemies
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, e)| e.alive)
+                            .min_by_key(|(_, e)| {
+                                (e.x as i32 - ox).abs() + (e.y as i32 - oy).abs()
+                            })
+                            .map(|(i, _)| i);
+                        if let Some(idx) = nearest {
+                            m.shoot_enemy(idx);
+                        } else {
+                            m.last_log = "No living hostiles left!".to_string();
+                        }
+                    }
                 }
             }
             s.after_mission_action();
         });
 
         let s = self.clone();
-        blast_btn.connect_clicked(move |_| {
+        w.blast_btn.connect_clicked(move |_| {
             {
                 let mut inner = s.inner.borrow_mut();
-                let (tx, ty) = if inner.mission.kind == MissionKind::Sabotage {
-                    inner.mission.objective_pos
-                } else if let Some(en) = inner.mission.enemies.iter().find(|e| e.alive) {
-                    (en.x, en.y)
-                } else {
-                    inner.mission.objective_pos
-                };
-                inner.mission.throw_explosive(tx, ty);
+                if let Some(ref mut cell) = inner.cell {
+                    if let Some(ref mut m) = cell.active_mission {
+                        let (tx, ty) = if m.kind == crate::tactical::MissionKind::Sabotage {
+                            m.objective_pos
+                        } else if let Some(en) = m.enemies.iter().find(|e| e.alive) {
+                            (en.x, en.y)
+                        } else {
+                            m.objective_pos
+                        };
+                        m.throw_explosive(tx, ty);
+                    }
+                }
             }
             s.after_mission_action();
         });
 
         let s = self.clone();
-        obj_btn.connect_clicked(move |_| {
-            s.inner.borrow_mut().mission.interact_objective();
-            s.after_mission_action();
-        });
-
-        let s = self.clone();
-        heal_btn.connect_clicked(move |_| {
-            s.inner.borrow_mut().mission.use_medkit();
-            s.after_mission_action();
-        });
-
-        let s = self.clone();
-        ow_btn.connect_clicked(move |_| {
-            s.inner.borrow_mut().mission.toggle_overwatch();
-            s.after_mission_action();
-        });
-
-        let s = self.clone();
-        end_btn.connect_clicked(move |_| {
-            s.inner.borrow_mut().mission.end_player_turn();
-            s.after_mission_action();
-        });
-
-        // Live hardware GPS poll
-        let s = self.clone();
-        gps_fix_btn.connect_clicked(move |_| {
-            s.show_toast("Polling ModemManager GPS…");
-            let s_done = s.clone();
-            glib::spawn_future_local(async move {
-                let pt_opt = gio::spawn_blocking(poll_modem_gps).await.ok().flatten();
-                if s_done.inner.borrow().cleaned_up {
-                    return;
+        w.obj_btn.connect_clicked(move |_| {
+            {
+                let mut inner = s.inner.borrow_mut();
+                if let Some(ref mut cell) = inner.cell {
+                    if let Some(ref mut m) = cell.active_mission {
+                        m.interact_objective();
+                    }
                 }
-                if let Some(pt) = pt_opt {
-                    s_done.apply_new_gps(pt);
-                    s_done.show_toast("GPS fix updated");
-                } else {
-                    s_done.show_toast("No satellite fix indoors — use N/S/E/W walk controls");
+            }
+            s.after_mission_action();
+        });
+
+        let s = self.clone();
+        w.heal_btn.connect_clicked(move |_| {
+            {
+                let mut inner = s.inner.borrow_mut();
+                if let Some(ref mut cell) = inner.cell {
+                    if let Some(ref mut m) = cell.active_mission {
+                        m.use_medkit();
+                    }
                 }
-            });
+            }
+            s.after_mission_action();
+        });
+
+        let s = self.clone();
+        w.ow_btn.connect_clicked(move |_| {
+            {
+                let mut inner = s.inner.borrow_mut();
+                if let Some(ref mut cell) = inner.cell {
+                    if let Some(ref mut m) = cell.active_mission {
+                        m.toggle_overwatch();
+                    }
+                }
+            }
+            s.after_mission_action();
+        });
+
+        let s = self.clone();
+        w.end_btn.connect_clicked(move |_| {
+            {
+                let mut inner = s.inner.borrow_mut();
+                if let Some(ref mut cell) = inner.cell {
+                    if let Some(ref mut m) = cell.active_mission {
+                        m.end_player_turn();
+                    }
+                }
+            }
+            s.after_mission_action();
+        });
+
+        let s = self.clone();
+        w.finish_op_btn.connect_clicked(move |_| {
+            let stack = {
+                let mut inner = s.inner.borrow_mut();
+                if let Some(ref mut cell) = inner.cell {
+                    cell.active_mission = None;
+                    let _ = save_state(cell);
+                }
+                inner.mission_stack.clone()
+            };
+            stack.set_visible_child_name("directives");
+            s.refresh_all_ui();
+        });
+
+        let s = self.clone();
+        w.gps_fix_btn.connect_clicked(move |_| {
+            s.poll_gps_into_ui(false);
         });
 
         let bind_step = |btn: &gtk4::Button, dx: f64, dy: f64| {
             let st = self.clone();
             btn.connect_clicked(move |_| {
-                let next = {
+                let next_opt = {
                     let inner = st.inner.borrow();
-                    offset_point(inner.cell.current_gps, dx, dy)
+                    inner.cell.as_ref().map(|c| offset_point(c.current_gps, dx, dy))
                 };
-                st.apply_new_gps(next);
+                if let Some(next) = next_opt {
+                    st.apply_new_gps(next);
+                }
             });
         };
-        bind_step(&step_n, 0.0, 20.0);
-        bind_step(&step_s, 0.0, -20.0);
-        bind_step(&step_w, -20.0, 0.0);
-        bind_step(&step_e, 20.0, 0.0);
+        bind_step(&w.step_n, 0.0, 20.0);
+        bind_step(&w.step_s, 0.0, -20.0);
+        bind_step(&w.step_w, -20.0, 0.0);
+        bind_step(&w.step_e, 20.0, 0.0);
 
+        // Base & Outposts
         let s = self.clone();
-        set_home_btn.connect_clicked(move |_| {
-            {
-                let mut inner = s.inner.borrow_mut();
-                inner.cell.set_home_base();
-                let _ = save_state(&inner.cell);
-            }
-            s.refresh_all_ui();
-            s.show_toast("Home Base anchored to current GPS!");
+        w.base_gps_btn.connect_clicked(move |_| {
+            s.poll_gps_into_ui(false);
         });
 
         let s = self.clone();
-        scavenge_btn.connect_clicked(move |_| {
+        w.scavenge_btn.connect_clicked(move |_| {
             let msg = {
                 let mut inner = s.inner.borrow_mut();
-                let m = inner.cell.scavenge_local();
-                let _ = save_state(&inner.cell);
-                m
-            };
-            s.refresh_all_ui();
-            s.show_toast(&msg);
-        });
-
-        let bind_craft = |btn: &gtk4::Button, kind: u8| {
-            let st = self.clone();
-            btn.connect_clicked(move |_| {
-                let res = {
-                    let mut inner = st.inner.borrow_mut();
-                    let r = match kind {
-                        0 => inner.cell.craft_explosive(),
-                        1 => inner.cell.craft_medkit(),
-                        _ => inner.cell.craft_signal_booster(),
-                    };
-                    if r.is_ok() {
-                        inner.mission.explosives_left = inner.cell.inventory.explosives;
-                        inner.mission.medkits_left = inner.cell.inventory.medkits;
-                        inner.mission.command_range_m =
-                            90.0 + (inner.cell.inventory.signal_boosters as f64) * 25.0;
-                        let _ = save_state(&inner.cell);
-                    }
-                    r
-                };
-                st.refresh_all_ui();
-                match res {
-                    Ok(m) | Err(m) => st.show_toast(&m),
+                if let Some(ref mut cell) = inner.cell {
+                    let m = cell.scavenge_local();
+                    let _ = save_state(cell);
+                    m
+                } else {
+                    String::new()
                 }
-            });
-        };
-        bind_craft(&craft_exp_btn, 0);
-        bind_craft(&craft_med_btn, 1);
-        bind_craft(&craft_sig_btn, 2);
-
-        let s = self.clone();
-        deploy_btn.connect_clicked(move |_| {
-            let stack = {
-                let mut inner = s.inner.borrow_mut();
-                let kind = MissionKind::from_index(inner.mission_dropdown.selected());
-                inner.mission = TacticalMission::new(kind, &inner.cell);
-                inner.view_stack.clone()
             };
             s.refresh_all_ui();
-            stack.set_visible_child_name("mission");
+            if !msg.is_empty() {
+                s.show_toast(&msg);
+            }
         });
 
         let s = self.clone();
-        recruit_btn.connect_clicked(move |_| {
+        w.add_outpost_btn.connect_clicked(move |_| {
             let res = {
                 let mut inner = s.inner.borrow_mut();
-                let r = inner.cell.recruit_regional_operative();
-                if r.is_ok() {
-                    let _ = save_state(&inner.cell);
+                let name = inner.outpost_name_entry.text().to_string();
+                let res = if let Some(ref mut cell) = inner.cell {
+                    let r = cell.establish_outpost(&name, now_unix_secs());
+                    if r.is_ok() {
+                        let _ = save_state(cell);
+                    }
+                    r
+                } else {
+                    Err("Initialize a cell first".to_string())
+                };
+                if res.is_ok() {
+                    inner.outpost_name_entry.set_text("");
                 }
-                r
+                res
             };
             s.refresh_all_ui();
             match res {
@@ -649,14 +1048,79 @@ impl PinePointState {
             }
         });
 
+        let bind_craft = |btn: &gtk4::Button, kind: u8| {
+            let st = self.clone();
+            btn.connect_clicked(move |_| {
+                let res = {
+                    let mut inner = st.inner.borrow_mut();
+                    if let Some(ref mut cell) = inner.cell {
+                        let r = match kind {
+                            0 => cell.craft_explosive(),
+                            1 => cell.craft_medkit(),
+                            _ => cell.craft_signal_booster(),
+                        };
+                        if r.is_ok() {
+                            let exp = cell.inventory.explosives;
+                            let med = cell.inventory.medkits;
+                            let cmd_r = 90.0 + (cell.inventory.signal_boosters as f64) * 25.0;
+                            if let Some(ref mut m) = cell.active_mission {
+                                m.explosives_left = exp;
+                                m.medkits_left = med;
+                                m.command_range_m = cmd_r;
+                            }
+                            let _ = save_state(cell);
+                        }
+                        r
+                    } else {
+                        Err("No active cell".to_string())
+                    }
+                };
+                st.refresh_all_ui();
+                match res {
+                    Ok(m) | Err(m) => st.show_toast(&m),
+                }
+            });
+        };
+        bind_craft(&w.craft_exp_btn, 0);
+        bind_craft(&w.craft_med_btn, 1);
+        bind_craft(&w.craft_sig_btn, 2);
+
+        // Squad recruit
         let s = self.clone();
-        host_sync_btn.connect_clicked(move |_| {
-            let (pay, st_lbl) = {
+        w.recruit_btn.connect_clicked(move |_| {
+            let res = {
+                let mut inner = s.inner.borrow_mut();
+                if let Some(ref mut cell) = inner.cell {
+                    let r = cell.recruit_regional_operative();
+                    if r.is_ok() {
+                        let _ = save_state(cell);
+                    }
+                    r
+                } else {
+                    Err("No active cell".to_string())
+                }
+            };
+            s.refresh_all_ui();
+            match res {
+                Ok(m) | Err(m) => s.show_toast(&m),
+            }
+        });
+
+        // P2P Sync
+        let s = self.clone();
+        w.host_sync_btn.connect_clicked(move |_| {
+            let (pay_opt, st_lbl) = {
                 let inner = s.inner.borrow();
                 (
-                    SyncPayload::from_cell(&inner.cell, 5, 1, None),
+                    inner
+                        .cell
+                        .as_ref()
+                        .map(|c| SyncPayload::from_cell(c, 5, 1, None)),
                     inner.sync_status_lbl.clone(),
                 )
+            };
+            let Some(pay) = pay_opt else {
+                return;
             };
             st_lbl.set_label(&format!("Listening on 0.0.0.0:{DEFAULT_SYNC_PORT}…"));
             let s_done = s.clone();
@@ -673,8 +1137,13 @@ impl PinePointState {
                     Ok(outcome) => {
                         let msg = {
                             let mut inner = s_done.inner.borrow_mut();
-                            let m = apply_sync_outcome(&mut inner.cell, &outcome, 5, 1, None);
-                            let _ = save_state(&inner.cell);
+                            let m = if let Some(ref mut cell) = inner.cell {
+                                let m = apply_sync_outcome(cell, &outcome, 5, 1, None);
+                                let _ = save_state(cell);
+                                m
+                            } else {
+                                "No active cell".to_string()
+                            };
                             inner.sync_status_lbl.set_label(&m);
                             m
                         };
@@ -690,14 +1159,20 @@ impl PinePointState {
         });
 
         let s = self.clone();
-        conn_sync_btn.connect_clicked(move |_| {
-            let (peer_txt, pay, st_lbl) = {
+        w.conn_sync_btn.connect_clicked(move |_| {
+            let (peer_txt, pay_opt, st_lbl) = {
                 let inner = s.inner.borrow();
                 (
                     inner.peer_entry.text().trim().to_string(),
-                    SyncPayload::from_cell(&inner.cell, 5, 1, None),
+                    inner
+                        .cell
+                        .as_ref()
+                        .map(|c| SyncPayload::from_cell(c, 5, 1, None)),
                     inner.sync_status_lbl.clone(),
                 )
+            };
+            let Some(pay) = pay_opt else {
+                return;
             };
             if peer_txt.is_empty() {
                 s.show_toast("Enter allied cell IP first");
@@ -721,8 +1196,13 @@ impl PinePointState {
                     Ok(outcome) => {
                         let msg = {
                             let mut inner = s_done.inner.borrow_mut();
-                            let m = apply_sync_outcome(&mut inner.cell, &outcome, 5, 1, None);
-                            let _ = save_state(&inner.cell);
+                            let m = if let Some(ref mut cell) = inner.cell {
+                                let m = apply_sync_outcome(cell, &outcome, 5, 1, None);
+                                let _ = save_state(cell);
+                                m
+                            } else {
+                                "No active cell".to_string()
+                            };
                             inner.sync_status_lbl.set_label(&m);
                             m
                         };
@@ -737,13 +1217,132 @@ impl PinePointState {
             });
         });
 
+        // Abandon Cell (with confirmation dialog)
+        let s = self.clone();
+        w.abandon_btn.connect_clicked(move |_| {
+            s.prompt_abandon_cell();
+        });
+
         let s_close = self.clone();
         window.connect_close_request(move |_| {
             TILE_CANVAS_CB.with(|slot| *slot.borrow_mut() = None);
             let mut inner = s_close.inner.borrow_mut();
             inner.cleaned_up = true;
-            let _ = save_state(&inner.cell);
+            if let Some(ref cell) = inner.cell {
+                let _ = save_state(cell);
+            }
             glib::Propagation::Proceed
+        });
+    }
+
+    fn handle_title_primary(&self) {
+        let (has_cell, has_active_mission, root_stack, view_stack, mission_stack) = {
+            let mut inner = self.inner.borrow_mut();
+            let now = now_unix_secs();
+            if let Some(ref mut cell) = inner.cell {
+                if cell.refresh_weekly_directives(now) {
+                    let _ = save_state(cell);
+                }
+            }
+            let has_cell = inner.cell.is_some();
+            let has_m = inner
+                .cell
+                .as_ref()
+                .and_then(|c| c.active_mission.as_ref())
+                .is_some();
+            if !has_cell {
+                inner.recruit_pool =
+                    generate_initial_recruit_pool(inner.create_gps, inner.recruit_seed);
+                inner.selected_recruit_indices = vec![0, 1, 2, 3];
+            }
+            (
+                has_cell,
+                has_m,
+                inner.root_stack.clone(),
+                inner.view_stack.clone(),
+                inner.mission_stack.clone(),
+            )
+        };
+
+        if has_cell {
+            root_stack.set_visible_child_name("game");
+            view_stack.set_visible_child_name("mission");
+            mission_stack.set_visible_child_name(if has_active_mission {
+                "tactical"
+            } else {
+                "directives"
+            });
+            self.refresh_all_ui();
+        } else {
+            root_stack.set_visible_child_name("create");
+            self.refresh_create_ui();
+        }
+    }
+
+    fn confirm_create_cell(&self) {
+        let res: Result<(gtk4::Stack, adw::ViewStack, gtk4::Stack), String> = {
+            let mut inner = self.inner.borrow_mut();
+            if inner.selected_recruit_indices.is_empty()
+                || inner.selected_recruit_indices.len() > INITIAL_TEAM_SIZE
+            {
+                Err("Select 1 to 4 founding operatives".to_string())
+            } else {
+                let name = inner.create_name_entry.text().to_string();
+                let gps = inner.create_gps;
+                let recruits: Vec<Operative> = inner
+                    .selected_recruit_indices
+                    .iter()
+                    .filter_map(|&idx| inner.recruit_pool.get(idx).cloned())
+                    .collect();
+                let new_cell = CellState::create_new_cell(name, gps, recruits, now_unix_secs());
+                if let Err(e) = save_state(&new_cell) {
+                    Err(format!("Save error: {e}"))
+                } else {
+                    inner.cell = Some(new_cell);
+                    Ok((
+                        inner.root_stack.clone(),
+                        inner.view_stack.clone(),
+                        inner.mission_stack.clone(),
+                    ))
+                }
+            }
+        };
+        match res {
+            Ok((root_stack, view_stack, mission_stack)) => {
+                root_stack.set_visible_child_name("game");
+                view_stack.set_visible_child_name("mission");
+                mission_stack.set_visible_child_name("directives");
+                self.refresh_all_ui();
+                self.show_toast("Home Base initialized · Ironman cell active!");
+            }
+            Err(err) => self.show_toast(&err),
+        }
+    }
+
+    fn poll_gps_into_ui(&self, for_creation: bool) {
+        self.show_toast("Polling ModemManager GPS…");
+        let s_done = self.clone();
+        glib::spawn_future_local(async move {
+            let pt_opt = gio::spawn_blocking(poll_modem_gps).await.ok().flatten();
+            if s_done.inner.borrow().cleaned_up {
+                return;
+            }
+            if let Some(pt) = pt_opt {
+                if for_creation {
+                    {
+                        let mut inner = s_done.inner.borrow_mut();
+                        inner.create_gps = pt;
+                        inner.recruit_pool = generate_initial_recruit_pool(pt, inner.recruit_seed);
+                        inner.selected_recruit_indices = vec![0, 1, 2, 3];
+                    }
+                    s_done.refresh_create_ui();
+                } else {
+                    s_done.apply_new_gps(pt);
+                }
+                s_done.show_toast("GPS fix updated");
+            } else {
+                s_done.show_toast("No satellite fix indoors");
+            }
         });
     }
 
@@ -751,12 +1350,18 @@ impl PinePointState {
         let mut toast_msg = None;
         {
             let mut inner = self.inner.borrow_mut();
-            inner.cell.current_gps = pt;
-            if let Some(reg_msg) = inner.cell.record_current_region() {
-                toast_msg = Some(reg_msg);
+            if let Some(ref mut cell) = inner.cell {
+                cell.current_gps = pt;
+                if let Some(reg_msg) = cell.record_current_region() {
+                    toast_msg = Some(reg_msg);
+                }
+                if let Some(ref mut m) = cell.active_mission {
+                    m.update_commander_gps(pt);
+                }
+                let _ = save_state(cell);
+            } else {
+                inner.create_gps = pt;
             }
-            inner.mission.update_commander_gps(pt);
-            let _ = save_state(&inner.cell);
         }
         self.after_mission_action();
         if let Some(m) = toast_msg {
@@ -765,23 +1370,561 @@ impl PinePointState {
     }
 
     fn after_mission_action(&self) {
-        let outcome = self.inner.borrow().mission.outcome;
-        if outcome != MissionOutcome::Active {
-            let summary = {
-                let mut inner = self.inner.borrow_mut();
-                let m_copy = inner.mission.clone();
-                let msg = m_copy.apply_mission_outcome(&mut inner.cell);
-                let _ = save_state(&inner.cell);
+        let summary = {
+            let mut inner = self.inner.borrow_mut();
+            if let Some(ref mut cell) = inner.cell {
+                cell.refresh_weekly_directives(now_unix_secs());
+                let msg = if let Some(mut m) = cell.active_mission.take() {
+                    let s = if m.outcome != MissionOutcome::Active && !m.outcome_recorded {
+                        m.apply_mission_outcome(cell)
+                    } else {
+                        String::new()
+                    };
+                    cell.active_mission = Some(m);
+                    s
+                } else {
+                    String::new()
+                };
+                let _ = save_state(cell);
                 msg
-            };
-            if !summary.is_empty() {
-                self.show_toast(&summary);
+            } else {
+                String::new()
             }
+        };
+        if !summary.is_empty() {
+            self.show_toast(&summary);
         }
         self.refresh_all_ui();
     }
 
+    fn open_staging_for_directive(&self, directive_id: &str) {
+        let check = {
+            let mut inner = self.inner.borrow_mut();
+            let now = now_unix_secs();
+            let Some(ref cell) = inner.cell else {
+                return;
+            };
+            match cell.can_start_directive(directive_id, now) {
+                Ok(_) => {
+                    let team_cap = cell.max_team_size.max(1);
+                    let default_ops: Vec<String> = cell
+                        .operatives
+                        .iter()
+                        .take(team_cap)
+                        .map(|o| o.id.clone())
+                        .collect();
+                    inner.staging_directive_id = Some(directive_id.to_string());
+                    inner.staging_op_ids = default_ops;
+                    Ok(inner.mission_stack.clone())
+                }
+                Err(e) => Err(e),
+            }
+        };
+        match check {
+            Ok(stack) => {
+                self.refresh_staging_ui();
+                stack.set_visible_child_name("staging");
+            }
+            Err(e) => self.show_toast(&e),
+        }
+    }
+
+    fn deploy_staged_mission(&self) {
+        let res: Result<gtk4::Stack, String> = {
+            let mut inner = self.inner.borrow_mut();
+            let did = inner.staging_directive_id.clone();
+            let selected = inner.staging_op_ids.clone();
+            let mstack = inner.mission_stack.clone();
+            let Some(directive_id) = did else {
+                drop(inner);
+                self.show_toast("Select a directive first");
+                return;
+            };
+            if selected.is_empty() {
+                drop(inner);
+                self.show_toast("Select at least 1 operative");
+                return;
+            }
+            let Some(ref mut cell) = inner.cell else {
+                return;
+            };
+            let now = now_unix_secs();
+            if let Err(e) = cell.can_start_directive(&directive_id, now) {
+                drop(inner);
+                self.show_toast(&e);
+                return;
+            }
+            let Some(dir) = cell.directives.iter().find(|d| d.id == directive_id).cloned() else {
+                drop(inner);
+                self.show_toast("Directive missing");
+                return;
+            };
+            let mission = TacticalMission::from_directive(&dir, &selected, cell);
+            cell.active_mission = Some(mission);
+            let _ = save_state(cell);
+            Ok(mstack)
+        };
+        match res {
+            Ok(mstack) => {
+                self.refresh_all_ui();
+                mstack.set_visible_child_name("tactical");
+            }
+            Err(e) => self.show_toast(&e),
+        }
+    }
+
+    fn prompt_abandon_cell(&self) {
+        let window = self.inner.borrow().window.clone();
+        let dlg = adw::AlertDialog::builder()
+            .heading("Abandon Ironman Cell?")
+            .body("This permanently deletes your single save file, Home Base, Outposts, and Operatives so you can start a new cell.")
+            .build();
+        dlg.add_response("cancel", "Cancel");
+        dlg.add_response("abandon", "Abandon Cell");
+        dlg.set_response_appearance("abandon", adw::ResponseAppearance::Destructive);
+        dlg.set_default_response(Some("cancel"));
+        dlg.set_close_response("cancel");
+
+        let s = self.clone();
+        dlg.connect_response(None, move |_, resp| {
+            if resp == "abandon" {
+                s.perform_abandon_cell();
+            }
+        });
+        dlg.present(Some(&window));
+    }
+
+    fn perform_abandon_cell(&self) {
+        let root_stack = {
+            let mut inner = self.inner.borrow_mut();
+            let _ = delete_save();
+            inner.cell = None;
+            inner.staging_directive_id = None;
+            inner.staging_op_ids.clear();
+            inner.recruit_seed = inner.recruit_seed.wrapping_add(1);
+            inner.recruit_pool =
+                generate_initial_recruit_pool(inner.create_gps, inner.recruit_seed);
+            inner.selected_recruit_indices = vec![0, 1, 2, 3];
+            inner.root_stack.clone()
+        };
+        root_stack.set_visible_child_name("title");
+        self.refresh_all_ui();
+        self.show_toast("Cell abandoned — initialize a new cell whenever ready");
+    }
+
     fn refresh_all_ui(&self) {
+        self.refresh_title_ui();
+        self.refresh_create_ui();
+        self.refresh_directives_ui();
+        self.refresh_staging_ui();
+        self.refresh_game_tabs_ui();
+    }
+
+    fn refresh_title_ui(&self) {
+        let (summary_lbl, primary_btn, cell_opt) = {
+            let inner = self.inner.borrow();
+            (
+                inner.title_summary_lbl.clone(),
+                inner.title_primary_btn.clone(),
+                inner.cell.clone(),
+            )
+        };
+        if let Some(cell) = cell_opt {
+            let hb_txt = cell
+                .home_base
+                .map(|h| format!("{:.4}, {:.4}", h.lat, h.lon))
+                .unwrap_or_else(|| "Unanchored".to_string());
+            let active_txt = if let Some(ref m) = cell.active_mission {
+                format!("\nACTIVE OP IN PROGRESS: {} ({})", m.codename, m.kind.label())
+            } else {
+                let avail = cell
+                    .directives
+                    .iter()
+                    .filter(|d| d.status == DirectiveStatus::Available)
+                    .count();
+                format!("\nOpen Pine Point Directives: {avail}")
+            };
+            summary_lbl.set_label(&format!(
+                "Cell: {}\nHome Base: {} · Outposts: {}\nOperatives: {} · Won {} · Escaped {} · Failed {}{}",
+                cell.cell_name,
+                hb_txt,
+                cell.outposts.len(),
+                cell.operatives.len(),
+                cell.missions_won,
+                cell.missions_escaped,
+                cell.missions_failed,
+                active_txt
+            ));
+            primary_btn.set_label("Continue Cell");
+        } else {
+            summary_lbl.set_label(
+                "No active Resistance Cell found.\nTravel to your chosen Home Base coordinates, name your cell, and recruit 4 founding operatives to begin receiving directives from Pine Point.",
+            );
+            primary_btn.set_label("Start New Cell");
+        }
+    }
+
+    fn refresh_create_ui(&self) {
+        let (gps, pool, selected, gps_lbl, hdr, lb) = {
+            let mut inner = self.inner.borrow_mut();
+            inner.updating_ui = true;
+            (
+                inner.create_gps,
+                inner.recruit_pool.clone(),
+                inner.selected_recruit_indices.clone(),
+                inner.create_gps_lbl.clone(),
+                inner.create_recruits_hdr.clone(),
+                inner.create_listbox.clone(),
+            )
+        };
+
+        let reg = detect_region(gps);
+        gps_lbl.set_label(&format!(
+            "Anchor GPS: {:.5}, {:.5}\nSector: {} · Drop: {} · Archetype: {}",
+            gps.lat, gps.lon, reg.country, reg.resource_name, reg.operative_archetype
+        ));
+        hdr.set_label(&format!(
+            "Founding Operatives ({} / {})",
+            selected.len(),
+            INITIAL_TEAM_SIZE
+        ));
+
+        while let Some(c) = lb.first_child() {
+            lb.remove(&c);
+        }
+        for (idx, op) in pool.iter().enumerate() {
+            let chk = gtk4::CheckButton::new();
+            chk.set_active(selected.contains(&idx));
+            let s_chk = self.clone();
+            chk.connect_toggled(move |btn| {
+                let mut skip = false;
+                {
+                    let inner = s_chk.inner.borrow();
+                    if inner.updating_ui {
+                        skip = true;
+                    }
+                }
+                if skip {
+                    return;
+                }
+                let active = btn.is_active();
+                let mut rejected = false;
+                {
+                    let mut inner = s_chk.inner.borrow_mut();
+                    if active {
+                        if !inner.selected_recruit_indices.contains(&idx) {
+                            if inner.selected_recruit_indices.len() >= INITIAL_TEAM_SIZE {
+                                rejected = true;
+                            } else {
+                                inner.selected_recruit_indices.push(idx);
+                            }
+                        }
+                    } else {
+                        inner.selected_recruit_indices.retain(|&x| x != idx);
+                    }
+                    inner.create_recruits_hdr.set_label(&format!(
+                        "Founding Operatives ({} / {})",
+                        inner.selected_recruit_indices.len(),
+                        INITIAL_TEAM_SIZE
+                    ));
+                }
+                if rejected {
+                    {
+                        let mut inner = s_chk.inner.borrow_mut();
+                        inner.updating_ui = true;
+                        btn.set_active(false);
+                        inner.updating_ui = false;
+                    }
+                    s_chk.show_toast("Founding squad capped at 4 operatives");
+                }
+            });
+
+            let row = adw::ActionRow::builder()
+                .use_markup(false)
+                .title(glib::markup_escape_text(&format!(
+                    "{} ({})",
+                    op.name,
+                    op.class.label()
+                )))
+                .subtitle(glib::markup_escape_text(&format!(
+                    "HP {} · Aim {}% · Mob {} · {}",
+                    op.max_hp, op.aim, op.mobility, op.origin_country
+                )))
+                .build();
+            row.add_prefix(&chk);
+            row.set_activatable_widget(Some(&chk));
+            lb.append(&row);
+        }
+
+        self.inner.borrow_mut().updating_ui = false;
+    }
+
+    fn refresh_directives_ui(&self) {
+        let (gps_lbl, refresh_lbl, dir_box, cell_opt) = {
+            let inner = self.inner.borrow();
+            (
+                inner.dir_gps_lbl.clone(),
+                inner.dir_refresh_lbl.clone(),
+                inner.directives_box.clone(),
+                inner.cell.clone(),
+            )
+        };
+        while let Some(c) = dir_box.first_child() {
+            dir_box.remove(&c);
+        }
+        let Some(mut cell) = cell_opt else {
+            return;
+        };
+        let now = now_unix_secs();
+        if cell.refresh_weekly_directives(now) {
+            let mut inner = self.inner.borrow_mut();
+            inner.cell = Some(cell.clone());
+            let _ = save_state(&cell);
+        }
+
+        gps_lbl.set_label(&format!(
+            "Current GPS: {:.5}, {:.5} · Start within {:.0}m",
+            cell.current_gps.lat, cell.current_gps.lon, MISSION_START_RADIUS_M
+        ));
+        let rem_week = cell.weekly_refresh_epoch.saturating_sub(now);
+        refresh_lbl.set_label(&format!(
+            "Weekly Refresh in {} · Outposts: {}",
+            format_countdown(rem_week),
+            cell.outposts.len()
+        ));
+
+        for dir in &cell.directives {
+            let card = self.build_directive_card(dir, cell.current_gps, now);
+            dir_box.append(&card);
+        }
+    }
+
+    fn build_directive_card(
+        &self,
+        dir: &PinePointDirective,
+        cur_gps: GeoPoint,
+        now: u64,
+    ) -> gtk4::Box {
+        let card = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+        card.add_css_class("tc-card");
+
+        let top = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        let name_lbl = gtk4::Label::new(Some(&format!(
+            "{} · {}",
+            dir.codename,
+            dir.kind.label()
+        )));
+        name_lbl.set_hexpand(true);
+        name_lbl.set_xalign(0.0);
+        name_lbl.set_ellipsize(pango::EllipsizeMode::End);
+        name_lbl.add_css_class("heading");
+        top.append(&name_lbl);
+
+        let badge = gtk4::Label::new(Some(if dir.status != DirectiveStatus::Available {
+            dir.status.label()
+        } else if dir.is_long_range {
+            "LONG-RANGE"
+        } else {
+            "LOCAL"
+        }));
+        badge.add_css_class("tc-pill");
+        match dir.status {
+            DirectiveStatus::Completed => badge.add_css_class("tc-pill-ok"),
+            DirectiveStatus::Failed | DirectiveStatus::Expired => {
+                badge.add_css_class("tc-pill-danger")
+            }
+            DirectiveStatus::Escaped => badge.add_css_class("tc-pill-warn"),
+            DirectiveStatus::Available => {
+                if dir.is_long_range {
+                    badge.add_css_class("tc-pill-warn");
+                } else {
+                    badge.add_css_class("pp-pill-info");
+                }
+            }
+        }
+        top.append(&badge);
+        card.append(&top);
+
+        let dist_m = haversine_meters(cur_gps, dir.start_gps);
+        let bearing = bearing_cardinal(cur_gps, dir.start_gps);
+        let rem_secs = dir.deadline_epoch.saturating_sub(now);
+        let loc_lbl = gtk4::Label::new(Some(&format!(
+            "Start: {:.4}, {:.4} ({} {}) · Near {} ({:.1} km)\nDeadline: {}",
+            dir.start_gps.lat,
+            dir.start_gps.lon,
+            format_distance(dist_m),
+            bearing,
+            dir.anchor_name,
+            dir.distance_from_anchor_km,
+            format_countdown(rem_secs)
+        )));
+        loc_lbl.set_xalign(0.0);
+        loc_lbl.set_wrap(true);
+        loc_lbl.set_wrap_mode(pango::WrapMode::WordChar);
+        loc_lbl.add_css_class("tc-log");
+        card.append(&loc_lbl);
+
+        let brief_lbl = gtk4::Label::new(Some(&dir.brief));
+        brief_lbl.set_xalign(0.0);
+        brief_lbl.set_wrap(true);
+        brief_lbl.set_wrap_mode(pango::WrapMode::WordChar);
+        brief_lbl.add_css_class("dim-label");
+        card.append(&brief_lbl);
+
+        let rew_lbl = gtk4::Label::new(Some(&format!(
+            "Rewards: +{} Salv · +{} Alloy · +{} Tech · +{} Intel · +{} RegSpec",
+            dir.rewards.salvage,
+            dir.rewards.alloys,
+            dir.rewards.electronics,
+            dir.rewards.intel,
+            dir.rewards.regional_spec
+        )));
+        rew_lbl.set_xalign(0.0);
+        rew_lbl.set_wrap(true);
+        rew_lbl.set_wrap_mode(pango::WrapMode::WordChar);
+        rew_lbl.add_css_class("tc-log");
+        card.append(&rew_lbl);
+
+        let btn = if dir.status != DirectiveStatus::Available || rem_secs == 0 {
+            let b = gtk4::Button::with_label(dir.status.label());
+            b.set_sensitive(false);
+            b
+        } else if dist_m <= MISSION_START_RADIUS_M {
+            let b = gtk4::Button::with_label("Accept & Select Squad");
+            b.add_css_class("suggested-action");
+            let did = dir.id.clone();
+            let s = self.clone();
+            b.connect_clicked(move |_| {
+                s.open_staging_for_directive(&did);
+            });
+            b
+        } else {
+            let b = gtk4::Button::with_label(&format!(
+                "Go to Start (<={:.0}m · {} {})",
+                MISSION_START_RADIUS_M,
+                format_distance(dist_m),
+                bearing
+            ));
+            b.set_sensitive(false);
+            b
+        };
+        card.append(&btn);
+        card
+    }
+
+    fn refresh_staging_ui(&self) {
+        let (title_lbl, brief_lbl, team_hdr, lb, did_opt, selected_ids, cell_opt) = {
+            let mut inner = self.inner.borrow_mut();
+            inner.updating_ui = true;
+            (
+                inner.stage_title_lbl.clone(),
+                inner.stage_brief_lbl.clone(),
+                inner.stage_team_hdr.clone(),
+                inner.stage_listbox.clone(),
+                inner.staging_directive_id.clone(),
+                inner.staging_op_ids.clone(),
+                inner.cell.clone(),
+            )
+        };
+        while let Some(c) = lb.first_child() {
+            lb.remove(&c);
+        }
+        let (Some(cell), Some(did)) = (cell_opt, did_opt) else {
+            self.inner.borrow_mut().updating_ui = false;
+            return;
+        };
+        let Some(dir) = cell.directives.iter().find(|d| d.id == did) else {
+            self.inner.borrow_mut().updating_ui = false;
+            return;
+        };
+
+        title_lbl.set_label(&format!("{} · {}", dir.codename, dir.kind.label()));
+        brief_lbl.set_label(&format!(
+            "{}\nStart: {:.5}, {:.5}\nRewards: +{} Salv · +{} Alloy · +{} Tech · +{} Intel",
+            dir.brief,
+            dir.start_gps.lat,
+            dir.start_gps.lon,
+            dir.rewards.salvage,
+            dir.rewards.alloys,
+            dir.rewards.electronics,
+            dir.rewards.intel
+        ));
+        let cap = cell.max_team_size.max(1);
+        team_hdr.set_label(&format!(
+            "Select Strike Team ({} / {})",
+            selected_ids.len(),
+            cap
+        ));
+
+        for op in &cell.operatives {
+            let chk = gtk4::CheckButton::new();
+            chk.set_active(selected_ids.iter().any(|id| id == &op.id));
+            let op_id = op.id.clone();
+            let s_chk = self.clone();
+            chk.connect_toggled(move |btn| {
+                let skip = s_chk.inner.borrow().updating_ui;
+                if skip {
+                    return;
+                }
+                let active = btn.is_active();
+                let mut rejected = false;
+                {
+                    let mut inner = s_chk.inner.borrow_mut();
+                    let team_cap = inner
+                        .cell
+                        .as_ref()
+                        .map(|c| c.max_team_size.max(1))
+                        .unwrap_or(INITIAL_TEAM_SIZE);
+                    if active {
+                        if !inner.staging_op_ids.iter().any(|x| x == &op_id) {
+                            if inner.staging_op_ids.len() >= team_cap {
+                                rejected = true;
+                            } else {
+                                inner.staging_op_ids.push(op_id.clone());
+                            }
+                        }
+                    } else {
+                        inner.staging_op_ids.retain(|x| x != &op_id);
+                    }
+                    inner.stage_team_hdr.set_label(&format!(
+                        "Select Strike Team ({} / {})",
+                        inner.staging_op_ids.len(),
+                        team_cap
+                    ));
+                }
+                if rejected {
+                    {
+                        let mut inner = s_chk.inner.borrow_mut();
+                        inner.updating_ui = true;
+                        btn.set_active(false);
+                        inner.updating_ui = false;
+                    }
+                    s_chk.show_toast("Max team size is 4 operatives");
+                }
+            });
+
+            let row = adw::ActionRow::builder()
+                .use_markup(false)
+                .title(glib::markup_escape_text(&format!(
+                    "{} ({} · Rk {})",
+                    op.name,
+                    op.class.label(),
+                    op.rank
+                )))
+                .subtitle(glib::markup_escape_text(&format!(
+                    "HP {}/{} · Aim {}% · Origin: {}",
+                    op.hp, op.max_hp, op.aim, op.origin_country
+                )))
+                .build();
+            row.add_prefix(&chk);
+            row.set_activatable_widget(Some(&chk));
+            lb.append(&row);
+        }
+
+        self.inner.borrow_mut().updating_ui = false;
+    }
+
+    fn refresh_game_tabs_ui(&self) {
         let (
             canvas,
             banner_lbl,
@@ -790,12 +1933,17 @@ impl PinePointState {
             gps_lbl,
             blast_btn,
             heal_btn,
+            finish_op_btn,
             region_lbl,
             home_lbl,
+            outposts_hdr,
+            outposts_lb,
             res_lbl,
             inv_lbl,
+            squad_hdr_lbl,
             squad_lb,
             sync_gps_lbl,
+            cell_opt,
         ) = {
             let inner = self.inner.borrow();
             (
@@ -806,133 +1954,158 @@ impl PinePointState {
                 inner.gps_lbl.clone(),
                 inner.blast_btn.clone(),
                 inner.heal_btn.clone(),
+                inner.finish_op_btn.clone(),
                 inner.region_lbl.clone(),
                 inner.home_lbl.clone(),
+                inner.outposts_hdr.clone(),
+                inner.outposts_listbox.clone(),
                 inner.res_lbl.clone(),
                 inner.inv_lbl.clone(),
+                inner.squad_hdr_lbl.clone(),
                 inner.squad_listbox.clone(),
                 inner.sync_gps_lbl.clone(),
+                inner.cell.clone(),
             )
         };
 
-        let (
-            turn,
-            kind_lbl,
-            outcome,
-            in_range_cnt,
-            alive_ops,
-            cpos,
-            log_txt,
-            exp_left,
-            med_left,
-            cur_gps,
-            hb,
-            res,
-            inv,
-            regions_cnt,
-            won,
-            failed,
-            escaped,
-            ops,
-        ) = {
-            let inner = self.inner.borrow();
-            let in_r = inner
-                .mission
+        let Some(cell) = cell_opt else {
+            return;
+        };
+
+        // Tactical HUD
+        if let Some(ref m) = cell.active_mission {
+            let in_r = m
                 .operatives
                 .iter()
-                .filter(|o| o.alive && inner.mission.unit_in_command_range(o))
+                .filter(|o| o.alive && m.unit_in_command_range(o))
                 .count();
-            let alive_o = inner.mission.operatives.iter().filter(|o| o.alive).count();
-            (
-                inner.mission.turn,
-                inner.mission.kind.label(),
-                inner.mission.outcome,
-                in_r,
-                alive_o,
-                inner.mission.commander_pos_m,
-                inner.mission.last_log.clone(),
-                inner.mission.explosives_left,
-                inner.mission.medkits_left,
-                inner.cell.current_gps,
-                inner.cell.home_base,
-                inner.cell.resources.clone(),
-                inner.cell.inventory.clone(),
-                inner.cell.discovered_regions.len(),
-                inner.cell.missions_won,
-                inner.cell.missions_failed,
-                inner.cell.missions_escaped,
-                inner.cell.operatives.clone(),
-            )
-        };
+            let alive_o = m.operatives.iter().filter(|o| o.alive).count();
+            banner_lbl.set_label(&format!(
+                "T{} · {} · {}/{} in Radio",
+                m.turn, m.codename, in_r, alive_o
+            ));
+            log_lbl.set_label(&m.last_log);
+            gps_lbl.set_label(&format!("{:.0}mE, {:.0}mN", m.commander_pos_m.0, m.commander_pos_m.1));
+            blast_btn.set_label(&format!("Blast({})", m.explosives_left));
+            heal_btn.set_label(&format!("Heal({})", m.medkits_left));
+            finish_op_btn.set_visible(m.outcome != MissionOutcome::Active);
 
-        banner_lbl.set_label(&format!(
-            "T{turn} · {kind_lbl} · {in_range_cnt}/{alive_ops} in Radio"
-        ));
-        log_lbl.set_label(&log_txt);
-        gps_lbl.set_label(&format!("{:.0}mE, {:.0}mN", cpos.0, cpos.1));
-        blast_btn.set_label(&format!("Blast({exp_left})"));
-        heal_btn.set_label(&format!("Heal({med_left})"));
-
-        cmd_pill.remove_css_class("tc-pill-ok");
-        cmd_pill.remove_css_class("tc-pill-warn");
-        cmd_pill.remove_css_class("tc-pill-danger");
-        match outcome {
-            MissionOutcome::Active => {
-                if in_range_cnt < alive_ops {
-                    cmd_pill.set_label("WEAK SIG");
-                    cmd_pill.add_css_class("tc-pill-warn");
-                } else {
-                    cmd_pill.set_label("CMD OK");
+            cmd_pill.remove_css_class("tc-pill-ok");
+            cmd_pill.remove_css_class("tc-pill-warn");
+            cmd_pill.remove_css_class("tc-pill-danger");
+            match m.outcome {
+                MissionOutcome::Active => {
+                    if in_r < alive_o {
+                        cmd_pill.set_label("WEAK SIG");
+                        cmd_pill.add_css_class("tc-pill-warn");
+                    } else {
+                        cmd_pill.set_label("CMD OK");
+                        cmd_pill.add_css_class("tc-pill-ok");
+                    }
+                }
+                MissionOutcome::Victory => {
+                    cmd_pill.set_label("VICTORY");
                     cmd_pill.add_css_class("tc-pill-ok");
                 }
+                MissionOutcome::Escaped => {
+                    cmd_pill.set_label("ESCAPED");
+                    cmd_pill.add_css_class("tc-pill-warn");
+                }
+                MissionOutcome::CommanderHitFailed | MissionOutcome::SquadWipedFailed => {
+                    cmd_pill.set_label("FAILED");
+                    cmd_pill.add_css_class("tc-pill-danger");
+                }
             }
-            MissionOutcome::Victory => {
-                cmd_pill.set_label("VICTORY");
-                cmd_pill.add_css_class("tc-pill-ok");
-            }
-            MissionOutcome::Escaped => {
-                cmd_pill.set_label("ESCAPED");
-                cmd_pill.add_css_class("tc-pill-warn");
-            }
-            MissionOutcome::CommanderHitFailed | MissionOutcome::SquadWipedFailed => {
-                cmd_pill.set_label("FAILED");
-                cmd_pill.add_css_class("tc-pill-danger");
+        } else {
+            banner_lbl.set_label("No Active Operation");
+            finish_op_btn.set_visible(false);
+        }
+
+        // Base & Outposts
+        let reg = detect_region(cell.current_gps);
+        region_lbl.set_label(&format!(
+            "Sector: {} ({:.4}, {:.4})\nLocal Drop: {} · Recruit: {}",
+            reg.country,
+            cell.current_gps.lat,
+            cell.current_gps.lon,
+            reg.resource_name,
+            reg.operative_archetype
+        ));
+        if let Some(h) = cell.home_base {
+            home_lbl.set_label(&format!(
+                "{} HQ: {:.4}, {:.4}\nWon {} · Escaped {} · Failed {} · Regions {}",
+                cell.cell_name,
+                h.lat,
+                h.lon,
+                cell.missions_won,
+                cell.missions_escaped,
+                cell.missions_failed,
+                cell.discovered_regions.len()
+            ));
+        }
+        outposts_hdr.set_label(&format!("Outposts ({})", cell.outposts.len()));
+        while let Some(c) = outposts_lb.first_child() {
+            outposts_lb.remove(&c);
+        }
+        if cell.outposts.is_empty() {
+            let row = adw::ActionRow::builder()
+                .use_markup(false)
+                .title("No outposts established yet")
+                .subtitle("Move >= 500m from HQ and tap Add Here")
+                .build();
+            outposts_lb.append(&row);
+        } else {
+            for op in &cell.outposts {
+                let d_m = haversine_meters(cell.current_gps, op.location);
+                let dir = bearing_cardinal(cell.current_gps, op.location);
+                let row = adw::ActionRow::builder()
+                    .use_markup(false)
+                    .title(glib::markup_escape_text(&format!(
+                        "{} ({})",
+                        op.name, op.country
+                    )))
+                    .subtitle(glib::markup_escape_text(&format!(
+                        "{:.4}, {:.4} · {} {}",
+                        op.location.lat,
+                        op.location.lon,
+                        format_distance(d_m),
+                        dir
+                    )))
+                    .build();
+                outposts_lb.append(&row);
             }
         }
 
-        let reg = detect_region(cur_gps);
-        region_lbl.set_label(&format!(
-            "Sector: {} ({:.4}, {:.4})\nLocal Drop: {} · Recruit: {}",
-            reg.country, cur_gps.lat, cur_gps.lon, reg.resource_name, reg.operative_archetype
-        ));
-        if let Some(h) = hb {
-            home_lbl.set_label(&format!(
-                "Home Base: {:.4}, {:.4}\nWon {won} · Escaped {escaped} · Failed {failed} · Regions {regions_cnt}",
-                h.lat, h.lon
-            ));
-        } else {
-            home_lbl.set_label("Home Base: Not anchored yet — tap Set Home Base");
-        }
         res_lbl.set_label(&format!(
             "Salvage: {} · Alloys: {} · Tech: {} · Intel: {} · RegSpec: {}",
-            res.salvage, res.alloys, res.electronics, res.intel, res.regional_spec
+            cell.resources.salvage,
+            cell.resources.alloys,
+            cell.resources.electronics,
+            cell.resources.intel,
+            cell.resources.regional_spec
         ));
         inv_lbl.set_label(&format!(
             "Gear: {} Explosives · {} Medkits · {} Signal Boosters ({}m Radio)",
-            inv.explosives,
-            inv.medkits,
-            inv.signal_boosters,
-            90 + inv.signal_boosters * 25
+            cell.inventory.explosives,
+            cell.inventory.medkits,
+            cell.inventory.signal_boosters,
+            90 + cell.inventory.signal_boosters * 25
         ));
         sync_gps_lbl.set_label(&format!(
             "Current GPS: {:.5}, {:.5}\nProximity Rule: Allies must be <= 150m",
-            cur_gps.lat, cur_gps.lon
+            cell.current_gps.lat, cell.current_gps.lon
         ));
 
+        // Squad tab
+        squad_hdr_lbl.set_label(&format!(
+            "Squad Deployment Cap: {} · Roster: {}/8",
+            cell.max_team_size,
+            cell.operatives.len()
+        ));
         while let Some(c) = squad_lb.first_child() {
             squad_lb.remove(&c);
         }
-        for op in ops {
+        for op in &cell.operatives {
             let row = adw::ActionRow::builder()
                 .use_markup(false)
                 .title(glib::markup_escape_text(&format!(
@@ -953,29 +2126,37 @@ impl PinePointState {
     }
 
     fn draw_tactical_map(&self, cr: &cairo::Context, width: f64, height: f64) {
-        // 1. Background fill
         cr.set_source_rgb(0.043, 0.075, 0.133);
         let _ = cr.paint();
 
-        let (origin, cpos_m, cmd_range_m, cover, ops, enemies, obj_pos, sel_op, vip_escorted) = {
+        let snap = {
             let inner = self.inner.borrow();
-            (
-                inner.mission.origin,
-                inner.mission.commander_pos_m,
-                inner.mission.command_range_m,
-                inner.mission.cover,
-                inner.mission.operatives.clone(),
-                inner.mission.enemies.clone(),
-                inner.mission.objective_pos,
-                inner.mission.selected_op,
-                inner.mission.vip_escorted,
-            )
+            inner.cell.as_ref().and_then(|c| {
+                c.active_mission.as_ref().map(|m| {
+                    (
+                        m.origin,
+                        m.commander_pos_m,
+                        m.command_range_m,
+                        m.cover,
+                        m.operatives.clone(),
+                        m.enemies.clone(),
+                        m.objective_pos,
+                        m.selected_op,
+                        m.vip_escorted,
+                    )
+                })
+            })
+        };
+        let Some((origin, cpos_m, cmd_range_m, cover, ops, enemies, obj_pos, sel_op, vip_escorted)) =
+            snap
+        else {
+            return;
         };
 
-        // 2. Render cached & stylized OpenStreetMap tiles behind the 240m x 240m zone
         let (ctx_x, ctx_y, px_in, py_in) =
             crate::geo::lat_lon_to_osm_tile(origin.lat, origin.lon, OSM_ZOOM);
-        let m_per_px = (156_543.03392 * origin.lat.to_radians().cos()) / f64::from(1u32 << OSM_ZOOM);
+        let m_per_px =
+            (156_543.03392 * origin.lat.to_radians().cos()) / f64::from(1u32 << OSM_ZOOM);
         let zone_px = (ENGAGEMENT_HALF_M * 2.0) / m_per_px.max(0.1);
         let scale_x = width / zone_px.max(1.0);
         let scale_y = height / zone_px.max(1.0);
@@ -1012,7 +2193,6 @@ impl PinePointState {
         let cell_w = width / GRID_SIZE as f64;
         let cell_h = height / GRID_SIZE as f64;
 
-        // 3. Tactical 12x12 grid + cover blocks
         cr.set_line_width(0.8);
         cr.set_source_rgba(0.22, 0.74, 0.97, 0.16);
         for i in 1..GRID_SIZE {
@@ -1025,7 +2205,6 @@ impl PinePointState {
         }
         let _ = cr.stroke();
 
-        // Red dashed engagement perimeter
         cr.set_source_rgba(0.94, 0.27, 0.27, 0.70);
         cr.set_line_width(2.0);
         cr.set_dash(&[6.0, 4.0], 0.0);
@@ -1053,7 +2232,6 @@ impl PinePointState {
             }
         }
 
-        // 4. Objective diamond
         if !vip_escorted {
             let ox = (obj_pos.0 as f64 + 0.5) * cell_w;
             let oy = (obj_pos.1 as f64 + 0.5) * cell_h;
@@ -1066,7 +2244,6 @@ impl PinePointState {
             let _ = cr.fill();
         }
 
-        // 5. Enemies
         for en in &enemies {
             if !en.alive {
                 continue;
@@ -1082,7 +2259,6 @@ impl PinePointState {
             let _ = cr.fill();
         }
 
-        // 6. Squad operatives
         for (i, op) in ops.iter().enumerate() {
             if !op.alive {
                 continue;
@@ -1100,7 +2276,6 @@ impl PinePointState {
             let _ = cr.fill();
         }
 
-        // 7. Commander GPS pin + Command Radio Radius
         let cmd_sx = ((cpos_m.0 + ENGAGEMENT_HALF_M) / (ENGAGEMENT_HALF_M * 2.0)) * width;
         let cmd_sy = ((ENGAGEMENT_HALF_M - cpos_m.1) / (ENGAGEMENT_HALF_M * 2.0)) * height;
         let rad_px = (cmd_range_m / (ENGAGEMENT_HALF_M * 2.0)) * width.min(height);
@@ -1137,61 +2312,98 @@ impl PinePointState {
         self.inner.borrow().toast_overlay.add_toast(toast);
     }
 
-    /// Headless Phoc smoke test verifying Home Base setup, workshop crafting, tactical turn,
-    /// perimeter escape via GPS, <= 360px layout across all 4 tabs & clean exit.
+    /// Headless Phoc smoke test verifying Title -> Base Creation -> Outpost ->
+    /// Pine Point Directives GPS gate -> Squad Staging -> Ironman Tactical Save ->
+    /// Abandon Cell, plus <= 360px layout width across all views.
     pub fn start_smoke_test(&self, app: &adw::Application) {
-        {
-            let mut inner = self.inner.borrow_mut();
-            inner.cell.set_home_base();
-            inner.cell.scavenge_local();
-            inner.cell.craft_explosive().expect("craft explosive");
-            inner.mission = TacticalMission::new(MissionKind::Sabotage, &inner.cell);
-            // Move operative 0 within throw range of Sabotage node, throw explosive -> Victory!
-            inner.mission.operatives[0].x = inner.mission.objective_pos.0;
-            inner.mission.operatives[0].y = inner.mission.objective_pos.1 + 1;
-            inner.mission.operatives[0].ap = 2;
-            let obj_pos = inner.mission.objective_pos;
-            inner.mission.throw_explosive(obj_pos.0, obj_pos.1);
-            assert_eq!(inner.mission.outcome, MissionOutcome::Victory);
-            let m_c = inner.mission.clone();
-            m_c.apply_mission_outcome(&mut inner.cell);
-
-            // Second mission: test walking off engagement map -> Escaped
-            inner.mission = TacticalMission::new(MissionKind::GatherIntel, &inner.cell);
-            let far_gps = offset_point(inner.mission.origin, 140.0, 0.0);
-            inner.mission.update_commander_gps(far_gps);
-            assert_eq!(inner.mission.outcome, MissionOutcome::Escaped);
-            let _ = save_state(&inner.cell);
-        }
-        self.refresh_all_ui();
-
-        let (win, stack) = {
+        let (win, root_stack, view_stack, mission_stack) = {
             let inner = self.inner.borrow();
-            (inner.window.clone(), inner.view_stack.clone())
+            (
+                inner.window.clone(),
+                inner.root_stack.clone(),
+                inner.view_stack.clone(),
+                inner.mission_stack.clone(),
+            )
         };
         let mut max_w = 0;
+
+        // 1. Title screen (no cell yet)
+        assert_eq!(root_stack.visible_child_name().as_deref(), Some("title"));
+        let (mw, _, _, _) = win.measure(gtk4::Orientation::Horizontal, -1);
+        max_w = max_w.max(mw);
+        assert!(mw <= 360, "Title screen width {mw} > 360px");
+
+        // 2. Enter Base Creation screen and initialize a new Ironman cell
+        self.handle_title_primary();
+        assert_eq!(root_stack.visible_child_name().as_deref(), Some("create"));
+        let (mw, _, _, _) = win.measure(gtk4::Orientation::Horizontal, -1);
+        max_w = max_w.max(mw);
+        assert!(mw <= 360, "Create screen width {mw} > 360px");
+
+        self.inner.borrow().create_name_entry.set_text("SmokeCell-01");
+        self.confirm_create_cell();
+        assert_eq!(root_stack.visible_child_name().as_deref(), Some("game"));
+        assert!(crate::state::save_file_path().is_file(), "Ironman save must exist");
+
+        // 3. Establish an Outpost 1.2km North of Home Base
+        let (dir_id, dir_gps, outpost_ok) = {
+            let mut inner = self.inner.borrow_mut();
+            let hb = inner.cell.as_ref().unwrap().home_base.unwrap();
+            let cell = inner.cell.as_mut().unwrap();
+            cell.current_gps = offset_point(hb, 0.0, 1200.0);
+            let op_res = cell.establish_outpost("SmokeOutpost-1", now_unix_secs());
+            assert!(op_res.is_ok(), "Outpost failed: {op_res:?}");
+            assert_eq!(cell.outposts.len(), 1);
+            let first = cell.directives[0].clone();
+            let _ = save_state(cell);
+            (first.id, first.start_gps, true)
+        };
+
+        // Measure Directives page
+        self.refresh_all_ui();
+        mission_stack.set_visible_child_name("directives");
+        view_stack.set_visible_child_name("mission");
+        let (mw, _, _, _) = win.measure(gtk4::Orientation::Horizontal, -1);
+        max_w = max_w.max(mw);
+        assert!(mw <= 360, "Directives width {mw} > 360px");
+
+        // 4. Move to directive starting location -> stage 4-op squad -> deploy -> tactical Ironman save
+        self.apply_new_gps(offset_point(dir_gps, 25.0, 0.0));
+        self.open_staging_for_directive(&dir_id);
+        assert_eq!(mission_stack.visible_child_name().as_deref(), Some("staging"));
+        let (mw, _, _, _) = win.measure(gtk4::Orientation::Horizontal, -1);
+        max_w = max_w.max(mw);
+        assert!(mw <= 360, "Staging width {mw} > 360px");
+
+        self.deploy_staged_mission();
+        assert_eq!(mission_stack.visible_child_name().as_deref(), Some("tactical"));
+        {
+            let restored = load_existing_cell().expect("reload Ironman cell");
+            assert!(restored.active_mission.is_some(), "Active tactical op must autosave");
+            assert_eq!(restored.active_mission.as_ref().unwrap().operatives.len(), 4);
+        }
+
+        // Complete or escape active mission & check all tabs <= 360px
         for tab in ["mission", "base", "squad", "sync"] {
-            stack.set_visible_child_name(tab);
+            view_stack.set_visible_child_name(tab);
             let (mw, _, _, _) = win.measure(gtk4::Orientation::Horizontal, -1);
             max_w = max_w.max(mw);
-            assert!(mw <= 360, "Tab '{tab}' min width {mw}px exceeds 360px");
+            assert!(mw <= 360, "Tab '{tab}' width {mw} > 360px");
         }
-        stack.set_visible_child_name("mission");
 
-        println!("PINEPOINT_RUST_SMOKE_OK sabotage=victory escape=true max_min_w={max_w}");
+        // 5. Abandon Cell (delete save -> return to Title Screen)
+        self.perform_abandon_cell();
+        assert_eq!(root_stack.visible_child_name().as_deref(), Some("title"));
+        assert!(!crate::state::save_file_path().exists(), "Save must be deleted on abandon");
+
+        println!(
+            "PINEPOINT_RUST_SMOKE_OK create=ok outpost={outpost_ok} directives=ok ironman=ok abandon=ok max_min_w={max_w}"
+        );
         TILE_CANVAS_CB.with(|slot| *slot.borrow_mut() = None);
         self.inner.borrow_mut().cleaned_up = true;
         win.close();
         app.quit();
     }
-}
-
-fn blast_btn_handle(state: &PinePointState) -> gtk4::Button {
-    state.inner.borrow().blast_btn.clone()
-}
-
-fn heal_btn_handle(state: &PinePointState) -> gtk4::Button {
-    state.inner.borrow().heal_btn.clone()
 }
 
 pub fn load_css() {

@@ -20,12 +20,19 @@ Unlike arcade AR games where a distant avatar taps targets safely from a couch, 
 
 ## 2. World Architecture, Home Base & Real GPS Loop
 
-### A. Establishing the Home Base
-- On first launch (or when relocating), the player anchors their **Home Base (Safe House)** at their current real GPS coordinate (`Haversine`-indexed safe zone).
+### A. Title Screen, Base Creation & Outposts
+- **Title Screen**: Launches to a dedicated command title screen offering **Start New Cell** (when none exists) or **Continue Cell** (resuming straight into any active Ironman mission or directive board).
+- **Establishing the Home Base**: Players travel to their chosen starting GPS coordinate, enter a Cell / Base Name, and select **4 founding operatives** from a localized regional candidate pool.
+- **Outposts**: Players can establish forward **Outposts** (`>= 500 m` apart, costing `12 Salvage + 4 Tech`) at other real-world locations, expanding the sectors where Pine Point dispatches directives.
 - **Home Base Functions**:
-  - **Command Hub & Infirmary**: Automatically heals wounded operatives between engagements and clears heat.
+  - **Command Hub & Infirmary**: Automatically heals wounded operatives after victories and tracks campaign records.
   - **Workshop**: Converts scavenged *Salvage*, *Alien Alloys*, *Electronics*, and *Regional Specialties* into tactical consumables and hardware (**Explosives**, **Medkits**, **Signal Boosters**).
   - **Intel Archive**: Tracks every country/sector visited and cross-cell knowledge synced with nearby players.
+
+### B. Weekly Pine Point Directives & Mandatory Ironman Mode
+- **Pine Point Directives**: Central command broadcasts 5 weekly-refreshing directives (`4` local within `0.6–9.8 km` of Home Base or an Outpost, `1` high-reward long-range op within `12–30 km`), each with a starting GPS coordinate, mission brief, deadline, and reward packet.
+- **GPS Proximity Staging**: Players must physically travel within **`<= 120 m`** of a directive's starting coordinate to accept it, pick up to **4** squad operatives, and launch onto the `240 m × 240 m` OSM tactical map anchored at that real location.
+- **Mandatory Single-Cell Ironman**: Every action—base creation, outpost construction, tactical turns, GPS movement, and mission outcomes—autosaves immediately to one save file (`~/.local/share/pinepoint/save.json`) with no save-scumming or reload slots. A confirmed **Abandon Cell** option in the Sync menu permanently erases the active cell to start anew.
 
 ### B. GPS Hardware Integration & Indoor Fallback
 - Queries Mobian's `ModemManager` (`mmcli -m any --location-get`, EG25-G GNSS/A-GPS) and `GeoClue2` cleanly in the background without blocking the GTK main loop.

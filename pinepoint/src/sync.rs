@@ -152,6 +152,7 @@ mod tests {
     fn proximity_sync_succeeds_within_150m_and_rejects_beyond() {
         let mut cell_a = CellState::default();
         cell_a.cell_name = "AlphaCell".to_string();
+        let initial_ops = cell_a.operatives.len();
         let mut cell_b = CellState::default();
         cell_b.cell_name = "BetaCell".to_string();
         cell_b.discovered_regions.push("Japan".to_string());
@@ -173,7 +174,7 @@ mod tests {
         let msg = apply_sync_outcome(&mut cell_a, &res_a, 5, 1, None);
         assert!(msg.contains("BetaCell"));
         assert!(cell_a.discovered_regions.contains(&"Japan".to_string()));
-        assert_eq!(cell_a.operatives.len(), 4);
+        assert_eq!(cell_a.operatives.len(), initial_ops + 1);
         assert_eq!(res_b.peer.cell_name, "AlphaCell");
 
         // Now test >150m rejection (250m apart)

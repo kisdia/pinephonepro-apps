@@ -1,0 +1,13 @@
+[Desktop Entry]
+Name=PinePoint
+GenericName=GPS Tactical Game
+Comment=GPS X-COM resistance tactics — directives from central command Pine Point
+Exec=/home/mobian/.local/bin/pinepoint
+Icon=org.pinephone.PinePoint
+Terminal=false
+Type=Application
+Categories=Game;StrategyGame;GTK;
+Keywords=xcom;gps;strategy;tactical;resistance;osm;
+StartupNotify=true
+StartupWMClass=org.pinephone.PinePoint
+X-Purism-FormFactor=Workstation;Mobile;

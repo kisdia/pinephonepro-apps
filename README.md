@@ -99,61 +99,56 @@ Fast, lightweight GTK4 + Libadwaita + WebKitGTK 6.0 mobile browser built as the 
 - **Hard 5-Tab Cap (`MAX_TABS = 5`)**: enforces at most 5 simultaneous WebViews (`1/5`–`5/5` tab drawer) with conservative `DOCUMENT_VIEWER` cache model and `MemoryPressureSettings` (384 MB ceiling)
 - Built-in WebKit `UserContentFilterStore` ad/tracker blocker (`doubleclick.net`, `googlesyndication.com`, analytics, telemetry), Mobile UA default (with Desktop toggle), Find in Page, Bookmarks, and click-to-play media (`media-playback-requires-user-gesture=True`)
 
-### 11. SHARDLINE (`org.pinephone.Shardline`)
-Serverless persistent-world MMO & creature card battler written in Rust (`eframe`/`egui`) for PinePhone Pro:
-- Customizable spaceship base-building (hulls, accommodation units, hardpoints) and inventory (equipment, resources, creatures / automata)
-- Upgraded procedural visuals, menu animations, and procedurally synthesized sound effects & music (`src/audio.rs`)
-- Sized cleanly for PinePhone Pro Wayland HiDPI (`360×680`) single-screen portrait play
-
-### 12. Phosh Screenshot Quick Setting (`phosh-screenshot-qs`)
+### 11. Phosh Screenshot Quick Setting (`phosh-screenshot-qs`)
 Userspace Phosh swipe-down menu tile adding one-tap full-screen screenshots (`libphosh-plugin-screenshot-quick-setting.so`):
 - Folds the quick-settings drawer before capturing via `org.gnome.Shell.Screenshot` to `~/Pictures/Screenshots/` with desktop notifications (see [`phosh-screenshot-qs/README.md`](phosh-screenshot-qs/README.md))
 
-### 13. PineDoctor (`org.pinephone.PineDoctor`)
+### 12. PineDoctor (`org.pinephone.PineDoctor`)
 Comprehensive native GTK4 + Libadwaita system diagnostics, warning, and one-tap optimization app for the **PinePhone Pro**:
 - **Live Telemetry Dashboard**: displays real-time RK818 battery percentage, voltage, current draw, wear, and temperature; EG25-G 4G modem registration, access technology, signal strength, and USB power control state; CPU/GPU thermals & load average; RAM/ZRAM swap usage; and root filesystem capacity
 - **Non-Destructive System Checks & One-Tap Optimizations**: verifies patched 6.18-rockchip kernel features (`rk818_battery.patch` + `dwc3_core.patch` for accurate SoC and USB DWC3 S3 deep sleep), battery health & brownout margin, `mem_sleep` deep-sleep mode, EG25-G modem / `ModemManager` / USB power persistence (`81-modem-eg25-ppp.rules`), `mmsd-tng` MMS carrier settings, `schedutil` CPU governor, thermal policy, ZRAM & VM swappiness, `earlyoom`, disk space, `journald` storage limits, background user-service bloat, and PipeWire / GeoClue / Polkit health
 - **Session-Only Root (`sudo`) Mode & Report Export**: holds root credentials strictly in memory (never written to disk), asks confirmation before running any privileged fix, records full command output, and exports Markdown diagnostic reports
 
-### 14. PineTrip (`org.pinephone.PineTrip`)
+### 13. PineTrip (`org.pinephone.PineTrip`)
 Lightweight mobile-first GTK4 + Libadwaita + WebKitGTK 6.0 Trip.com travel client tailored for PinePhone Pro (`360×680`):
 - **Mobile Travel Navigation**: Android Mobile UA, automatic preservation of regional `*.trip.com` hosts (`uk.trip.com`, etc.), compact bottom quick-jump bar (`Home`, `Hotels`, `Flights`, `Trains`), full-screen toggle, zoom persistence, and persistent SQLite cookies/credentials
 - **RK3399 Resource Tuning & Privacy**: `DOCUMENT_VIEWER` cache model, `MemoryPressureSettings` (384 MB limit), WebRTC/media-stream disabled, static CSS-only hiding of mobile app-download banners (zero JS observer loops or background timers), native app-store deep-link blocking (`ctripglobal://`, `trip://`, `tripcom.go.link`), geolocation permission prompts, and `~/Downloads/` itinerary/boarding-pass downloads
 
-### 15. PineFit (`org.pinephone.PineFit`)
+### 14. PineFit (`org.pinephone.PineFit`)
 Native Rust GTK4 + Libadwaita mobile workout & habit coach tailored for the `360×680` PinePhone Pro display:
 - **Customizable Sessions**: configurable intensity, workout duration, sessions per day and days per week, indoors (standing/mat) or outdoors (walk/run/interval), plus optional equipment (`weights`, `elastic`)
 - **Anime Coach, TTS & Music**: procedural vector anime exercise illustrations, PipeWire offline Piper voice cues switching between exercises, heavy-bass 124 BPM workout synth beat or background music folder playback, weekly schedule & reminders, and gradual XP/stars/ranks/achievements progression
 
-### 16. PineGuard (`org.pinephone.PineGuard`)
+### 15. PineGuard (`org.pinephone.PineGuard`)
 Native Rust GTK4 + Libadwaita + GStreamer stationary security camera application for PinePhone Pro:
 - **Motion Detection & Capture**: AE-compensated motion detector with configurable **Motion Trigger (%)** threshold (`1%–80%`), pixel sensitivity (`Low`/`Medium`/`High`), bounding-box overlay, rear/front camera switch, stealth dim screen, wake lock, selectable Internal or **SD Card (`/media/sd`)** save location, and automatic H.264/AAC `.mp4` video + microphone voice recording with clip retention pruning
 - **Timelapse Photography**: configurable automatic interval (`1–120 min`) and total duration (`0–72 hours`, or `0` to run until stopped) saving timestamped JPEG/PNG snapshots alongside security clips
 - **Arm Delay & Alerts**: configurable `0–120s` arm delay countdown, desktop notifications, optional spoken Piper TTS deterrent, and optional ModemManager (`mmcli`) SMS text alerts with rate-limiting cooldown and test SMS trigger
 
-### 17. PineNews (`org.pinephone.PineNews`)
+### 16. PineNews (`org.pinephone.PineNews`)
 Fast-loading native Rust GTK4 + Libadwaita news aggregator pulling 24 RSS/Atom/RDF feeds across the political spectrum:
 - **Fast Clean Front Page**: loads cached headlines instantly and refreshes in ~3 seconds, showing only headline, visual bias spectrum bar, source count, age, and Left/Right Blindspot or Balanced badges
 - **On-Demand Story Analysis**: tapping a story opens full Left/Center/Right outlet distribution, plain-English blindspot callouts, media ownership categories & parent-owner notes, and filterable outlet links
 
-### 18. PineNotes (`org.pinephone.PineNotes`)
+### 17. PineNotes (`org.pinephone.PineNotes`)
 Minimalist, pure-Rust GTK4 + Libadwaita single-page note pad focused on instant startup and zero-friction capture:
 - **Fast Single-Page Editor**: launches straight into the restored note page with debounced (`400ms`), unfocus, and exit autosave to `~/.local/share/pinenotes/notes.txt`
 - **Write-Only Daily Backups & Explicit Clear**: writes daily backups (`backups/YYYY-MM-DD.txt`) and pre-clear snapshots automatically without any in-app backup viewer or deletion UI, plus a confirmed Clear button when the user wants a fresh page
 
-### 19. PineTerm (`org.pinephone.PineTerm`)
+### 18. PineTerm (`org.pinephone.PineTerm`)
 Fast native Rust GTK4 + Libadwaita + VTE 4 mobile console terminal tailored for the PinePhone Pro:
 - **Always-Visible Navigation & Search**: dedicated on-screen arrow keys (`←`, `↓`, `↑`, `→`), `Ctrl+R` reverse history search shortcut, a user-friendly `grep` search modal (history & files), `Tab`, `Esc`, and `^C`
 - **SSH Manager & 5 Custom Shortcuts**: saved SSH profiles with stored username and password (`0600` config, launched safely via `sshpass -f`), plus 5 user-customizable quick command shortcut buttons
 
-### 20. PineShark (`org.pinephone.PineShark`)
+### 19. PineShark (`org.pinephone.PineShark`)
 Mobile-first native Rust GTK4 + Libadwaita Wireshark packet analyzer powered by Debian `tshark`:
 - **Live Capture & PCAP Inspection**: non-promiscuous (`-p`) local interface capture (`any`, `wlan0`, `wwu1i4`, `usb0`, `lo`), `.pcap`/`.pcapng` file browser, quick demo diagnostic capture, Wireshark display filter chips (`dns`, `tcp`, `tls`, `http`, `udp`), protocol hierarchy stats, and full `tshark -V`/`-x` packet dissection tree & hex dump inspector
 
 ## Documentation, Proposals & Kernel Patches
 
 - **Changelog**: [`CHANGELOG.md`](CHANGELOG.md) — detailed log of recent app, game, UI, and shell additions.
-- **Game Concept Proposal — Dennou Grid**: [`docs/DENNOU_GRID_PROPOSAL.md`](docs/DENNOU_GRID_PROPOSAL.md) — full design & architecture proposal for a privacy-first semantic-vision cyberspace exploration game inspired by *Pokémon GO* and *Ingress*.
+- **Game Design — PinePoint**: [`docs/PINEPOINT_DESIGN.md`](docs/PINEPOINT_DESIGN.md) — full design & lore notes for our real-world GPS X-COM resistance game receiving directives from secret central command **Pine Point**.
+- **Game Concept Proposal — Dennou Grid**: [`docs/DENNOU_GRID_PROPOSAL.md`](docs/DENNOU_GRID_PROPOSAL.md) — full design & architecture proposal for a privacy-first semantic-vision cyberspace exploration game inspired by *Dennou Coil*, *Pokémon GO*, and *Ingress*.
 - **New Phone Deployment Guide**: [`DEPLOYMENT.md`](DEPLOYMENT.md) — complete step-by-step setup instructions for flashing/provisioning a fresh Mobian Trixie PinePhone Pro from scratch.
 - **Full Replication & System Tuning Guide**: [`SETUP_AND_TUNING.md`](SETUP_AND_TUNING.md) — covers package cleanup, `schedutil`, ZRAM, EarlyOOM, journald limits, GeoClue2/Polkit rules, Docker-compatible hotspot NAT forwarding, Phosh quick settings, and wallpapers.
 - **Battery & Suspend Kernel Patches**: [`patches/README.md`](patches/README.md) — archives `dwc3_core.patch` and `rk818_battery.patch` alongside a hardware telemetry assessment and recommended kernel improvements.
@@ -179,4 +174,25 @@ chmod +x install.sh
 ./install.sh
 ```
 
-Then launch `PineCamera`, `PineNav`, `Nextcloud`, `Nextcloud Talk`, `VPN & Hotspot`, `PineTube`, `PineIDE`, `PineMail`, `PineCal`, `PineWhatsApp`, `PineBrowse`, `PineDoctor`, `Trip.com`, `PineFit`, `PineGuard`, `PineNews`, `PineNotes`, `PineTerm`, or `PineShark` from Phosh or via CLI (`pinecamera`, `pinenav`, `pinecloud`, `pinetalk`, `pinenet`, `pinetube`, `pineide`, `pinemail`, `pinecal`, `pinewhatsapp`, `pinebrowse`, `pinedoctor`, `pinetrip`, `pinefit`, `pineguard`, `pinenews`, `pinenotes`, `pineterm`, `pineshark`). See [`DEPLOYMENT.md`](DEPLOYMENT.md) for a full new-phone walkthrough.
+Then launch `PineCamera`, `PineNav`, `Nextcloud`, `Nextcloud Talk`, `VPN & Hotspot`, `PineTube`, `PineIDE`, `PineMail`, `PineCal`, `PineWhatsApp`, `PineBrowse`, `PineDoctor`, `Trip.com`, `PineFit`, `PineGuard`, `PineNews`, `PineNotes`, `PineTerm`, `PineShark`, `SHARDLINE`, or `PinePoint` from Phosh or via CLI (`pinecamera`, `pinenav`, `pinecloud`, `pinetalk`, `pinenet`, `pinetube`, `pineide`, `pinemail`, `pinecal`, `pinewhatsapp`, `pinebrowse`, `pinedoctor`, `pinetrip`, `pinefit`, `pineguard`, `pinenews`, `pinenotes`, `pineterm`, `pineshark`, `shardline`, `pinepoint`). See [`DEPLOYMENT.md`](DEPLOYMENT.md) for a full new-phone walkthrough.
+
+---
+
+## Games
+
+Alongside the native system and productivity apps above, this repository includes three PinePhone Pro game projects at different stages of development:
+
+### 1. SHARDLINE (`org.pinephone.Shardline` — `shardline/`)
+- **Concept**: Serverless persistent-world MMO and creature/automata card battler built in native Rust (`eframe`/`egui`), featuring customizable spaceship base-building (hulls, accommodation units, hardpoints), equipment & creature inventory, procedural visuals and menu animations, and synthesized music/SFX (`src/audio.rs`) tailored for `360×680` portrait play.
+- **Current Build Status**: Playable native ARM64 release build (`~/.local/bin/shardline`) running cleanly on PinePhone Pro Wayland/HiDPI.
+- **Upcoming Next Steps**: Combat and card balance tuning, expanded creature/automata roster, persistent world events, and P2P/serverless state synchronization enhancements.
+
+### 2. PinePoint (`org.pinephone.PinePoint` — `pinepoint/`, [`docs/PINEPOINT_DESIGN.md`](docs/PINEPOINT_DESIGN.md))
+- **Concept**: Real-world GPS X-COM-style tactical resistance game set during an alien invasion. Players lead a local resistance cell receiving encrypted operational directives from **Pine Point** — the mysterious, secret central command whose true identity and location remain unknown even to field commanders. Players anchor a GPS Home Base, scavenge & craft explosives/medkits/signal boosters, collect country-specific resources and recruits while traveling, fight turn-based skirmishes across a `240 m × 240 m` stylized OpenStreetMap battlefield, advance physically to keep squads inside limited Commander Radio Range, avoid being shot on the field (instant mission failure as surviving squad extracts you), escape engagements on foot by crossing the map perimeter, and sync world knowledge/resources/operatives with nearby players within `<= 150 m` GPS proximity.
+- **Current Build Status**: Playable native Rust (`GTK4` / `Libadwaita` / `Cairo`) first Proof of Concept (`pinepoint`) with all core gameplay loops functional: Home Base & Workshop crafting, Travel regional archetypes, 6 mission types (*Sabotage*, *Gather Intel*, *Extract VIP*, *Eliminate Agent*, *Collect Supply*, *Spread Propaganda*), OSM nocturnal blueprint canvas + enemy AI + perimeter escape, and TCP local proximity sync (verified with 6 unit tests and headless Phoc smoke test).
+- **Upcoming Next Steps**: Real OSM Overpass API building-polygon cover extraction, live GeoClue2 D-Bus GPS streaming, animated turn/projectile/explosion combat feedback, multi-stage Pine Point central command campaign storyline directives, and a multi-tile strategic overworld map.
+
+### 3. Dennou Grid ([`docs/DENNOU_GRID_PROPOSAL.md`](docs/DENNOU_GRID_PROPOSAL.md))
+- **Concept**: Privacy-first geolocation and semantic-vision cyberspace exploration game (*"Pixels Die in RAM"*) inspired by *Dennou Coil*, transforming real-world streets and landmarks into a cyber-augmented territory grid using H3 geospatial cells and ephemeral on-device computer vision without ever saving or uploading raw camera photos.
+- **Current Build Status**: Full game design and technical architecture proposal complete; implementation not yet started.
+- **Upcoming Next Steps**: Prototype the on-device ONNX Runtime semantic tag extractor (discarding raw camera frames immediately in RAM), build the local H3 cell store and stylized multi-scale map renderer, and stand up the lightweight anonymous cyberspace sync backend.

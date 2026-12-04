@@ -6,11 +6,13 @@ use libadwaita as adw;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use crate::geo::{
     bearing_cardinal, detect_region, format_countdown, format_distance, haversine_meters,
-    offset_point, poll_modem_gps, GeoPoint,
+    offset_point, poll_gps_snapshot, start_gps_watcher, GeoPoint, GpsSnapshot,
 };
 use crate::osm::{fetch_tile_async, load_stylized_tile_surface, tile_cache_path};
 use crate::state::{
@@ -109,6 +111,10 @@ struct PinePointInner {
     cell: Option<CellState>,
     tile_surfaces: HashMap<(u32, u32, u32), Option<cairo::ImageSurface>>,
     inflight_tiles: Arc<Mutex<HashSet<(u32, u32, u32)>>>,
+    gps_shared: Arc<Mutex<GpsSnapshot>>,
+    gps_stop: Arc<AtomicBool>,
+    gps_status: String,
+    last_live_gps: Option<GeoPoint>,
     updating_ui: bool,
     cleaned_up: bool,
 }
@@ -728,10 +734,20 @@ impl PinePointState {
                 cell: loaded_cell,
                 tile_surfaces: HashMap::new(),
                 inflight_tiles: Arc::new(Mutex::new(HashSet::new())),
+                gps_shared: Arc::new(Mutex::new(GpsSnapshot::default())),
+                gps_stop: Arc::new(AtomicBool::new(false)),
+                gps_status: "GNSS Searching…".to_string(),
+                last_live_gps: None,
                 updating_ui: false,
                 cleaned_up: false,
             })),
         };
+
+        {
+            let inner = state.inner.borrow();
+            start_gps_watcher(inner.gps_shared.clone(), inner.gps_stop.clone());
+        }
+        state.start_gps_ui_timer();
 
         let widgets = BuildWidgets {
             title_primary_btn: state.inner.borrow().title_primary_btn.clone(),
@@ -795,7 +811,7 @@ impl PinePointState {
 
         let s = self.clone();
         w.create_gps_btn.connect_clicked(move |_| {
-            s.poll_gps_into_ui(true);
+            s.poll_gps_into_ui(true, false);
         });
 
         let s = self.clone();
@@ -818,7 +834,7 @@ impl PinePointState {
         // Directives & Staging controls
         let s = self.clone();
         w.dir_gps_btn.connect_clicked(move |_| {
-            s.poll_gps_into_ui(false);
+            s.poll_gps_into_ui(false, false);
         });
 
         let s = self.clone();
@@ -979,7 +995,7 @@ impl PinePointState {
 
         let s = self.clone();
         w.gps_fix_btn.connect_clicked(move |_| {
-            s.poll_gps_into_ui(false);
+            s.poll_gps_into_ui(false, false);
         });
 
         let bind_step = |btn: &gtk4::Button, dx: f64, dy: f64| {
@@ -1002,7 +1018,7 @@ impl PinePointState {
         // Base & Outposts
         let s = self.clone();
         w.base_gps_btn.connect_clicked(move |_| {
-            s.poll_gps_into_ui(false);
+            s.poll_gps_into_ui(false, false);
         });
 
         let s = self.clone();
@@ -1228,6 +1244,7 @@ impl PinePointState {
             TILE_CANVAS_CB.with(|slot| *slot.borrow_mut() = None);
             let mut inner = s_close.inner.borrow_mut();
             inner.cleaned_up = true;
+            inner.gps_stop.store(true, Ordering::Relaxed);
             if let Some(ref cell) = inner.cell {
                 let _ = save_state(cell);
             }
@@ -1319,30 +1336,166 @@ impl PinePointState {
         }
     }
 
-    fn poll_gps_into_ui(&self, for_creation: bool) {
-        self.show_toast("Polling ModemManager GPS…");
+    fn start_gps_ui_timer(&self) {
+        if std::env::var("PINEPOINT_OFFLINE_TEST").is_ok_and(|v| v == "1") {
+            return;
+        }
+        let s = self.clone();
+        glib::timeout_add_local(Duration::from_secs(2), move || {
+            let (cleaned, snap) = {
+                let inner = s.inner.borrow();
+                if inner.cleaned_up {
+                    return glib::ControlFlow::Break;
+                }
+                let snap = inner
+                    .gps_shared
+                    .lock()
+                    .map(|g| g.clone())
+                    .unwrap_or_default();
+                (inner.cleaned_up, snap)
+            };
+            if cleaned {
+                return glib::ControlFlow::Break;
+            }
+            s.apply_gps_snapshot(snap, true);
+            glib::ControlFlow::Continue
+        });
+    }
+
+    fn format_gnss_status(snap: &GpsSnapshot) -> String {
+        if snap.point.is_some() {
+            let acc_txt = snap
+                .accuracy_m
+                .map(|a| format!("±{a:.0}m"))
+                .unwrap_or_else(|| "OK".to_string());
+            if snap.sats_in_view > 0 {
+                format!(
+                    "{} ({acc_txt} · {}/{} sats)",
+                    snap.source, snap.sats_tracking, snap.sats_in_view
+                )
+            } else {
+                format!("{} ({acc_txt})", snap.source)
+            }
+        } else if snap.sats_in_view > 0 {
+            format!(
+                "GNSS Searching ({}/{} sats tracked)",
+                snap.sats_tracking, snap.sats_in_view
+            )
+        } else {
+            "GNSS Searching…".to_string()
+        }
+    }
+
+    fn apply_gps_snapshot(&self, snap: GpsSnapshot, silent: bool) {
+        let status_str = Self::format_gnss_status(&snap);
+        let (has_cell, moved_far, region_changed, should_update_create, gps_lbl_create, gps_lbl_dir) = {
+            let mut inner = self.inner.borrow_mut();
+            inner.gps_status = status_str.clone();
+            let has_cell = inner.cell.is_some();
+            let mut moved = false;
+            let mut reg_chg = false;
+            let mut upd_create = false;
+            if let Some(pt) = snap.point {
+                let prev = inner.last_live_gps;
+                moved = prev.is_none_or(|p| haversine_meters(p, pt) >= 3.0);
+                if moved {
+                    inner.last_live_gps = Some(pt);
+                    if !has_cell {
+                        reg_chg =
+                            detect_region(inner.create_gps).country != detect_region(pt).country;
+                        inner.create_gps = pt;
+                        if reg_chg {
+                            inner.recruit_pool =
+                                generate_initial_recruit_pool(pt, inner.recruit_seed);
+                            inner.selected_recruit_indices = vec![0, 1, 2, 3];
+                        }
+                        upd_create = true;
+                    }
+                }
+            }
+            (
+                has_cell,
+                moved,
+                reg_chg,
+                upd_create,
+                inner.create_gps_lbl.clone(),
+                inner.dir_gps_lbl.clone(),
+            )
+        };
+
+        if let Some(pt) = snap.point {
+            if has_cell && (moved_far || !silent) {
+                self.apply_new_gps(pt);
+            } else if region_changed {
+                self.refresh_create_ui();
+            } else if should_update_create || !has_cell {
+                let c_gps = self.inner.borrow().create_gps;
+                let reg = detect_region(c_gps);
+                gps_lbl_create.set_label(&format!(
+                    "Anchor GPS: {:.5}, {:.5} · {}\nSector: {} · Drop: {} · Archetype: {}",
+                    c_gps.lat,
+                    c_gps.lon,
+                    status_str,
+                    reg.country,
+                    reg.resource_name,
+                    reg.operative_archetype
+                ));
+            }
+            if !silent {
+                self.show_toast(&format!("GPS fix: {:.5}, {:.5}", pt.lat, pt.lon));
+            }
+        } else {
+            if !has_cell {
+                let c_gps = self.inner.borrow().create_gps;
+                let reg = detect_region(c_gps);
+                gps_lbl_create.set_label(&format!(
+                    "Anchor GPS: {:.5}, {:.5} · {}\nSector: {} · Drop: {} · Archetype: {}",
+                    c_gps.lat,
+                    c_gps.lon,
+                    status_str,
+                    reg.country,
+                    reg.resource_name,
+                    reg.operative_archetype
+                ));
+            } else {
+                let cur = self.inner.borrow().cell.as_ref().unwrap().current_gps;
+                gps_lbl_dir.set_label(&format!(
+                    "Current GPS: {:.5}, {:.5} · {} · Start <={:.0}m",
+                    cur.lat, cur.lon, status_str, MISSION_START_RADIUS_M
+                ));
+            }
+            if !silent {
+                self.show_toast(&status_str);
+            }
+        }
+    }
+
+    fn poll_gps_into_ui(&self, _for_creation: bool, quiet: bool) {
+        let cached = {
+            let inner = self.inner.borrow();
+            inner.gps_shared.lock().ok().map(|g| g.clone())
+        };
+        if let Some(ref snap) = cached {
+            if snap.point.is_some() {
+                self.apply_gps_snapshot(snap.clone(), quiet);
+                return;
+            }
+        }
+        if !quiet {
+            self.show_toast("Checking GNSS / GeoClue2 GPS…");
+        }
         let s_done = self.clone();
         glib::spawn_future_local(async move {
-            let pt_opt = gio::spawn_blocking(poll_modem_gps).await.ok().flatten();
+            let snap = gio::spawn_blocking(poll_gps_snapshot)
+                .await
+                .unwrap_or_default();
             if s_done.inner.borrow().cleaned_up {
                 return;
             }
-            if let Some(pt) = pt_opt {
-                if for_creation {
-                    {
-                        let mut inner = s_done.inner.borrow_mut();
-                        inner.create_gps = pt;
-                        inner.recruit_pool = generate_initial_recruit_pool(pt, inner.recruit_seed);
-                        inner.selected_recruit_indices = vec![0, 1, 2, 3];
-                    }
-                    s_done.refresh_create_ui();
-                } else {
-                    s_done.apply_new_gps(pt);
-                }
-                s_done.show_toast("GPS fix updated");
-            } else {
-                s_done.show_toast("No satellite fix indoors");
+            if let Ok(mut g) = s_done.inner.borrow().gps_shared.lock() {
+                *g = snap.clone();
             }
+            s_done.apply_gps_snapshot(snap, quiet);
         });
     }
 
@@ -1565,11 +1718,12 @@ impl PinePointState {
     }
 
     fn refresh_create_ui(&self) {
-        let (gps, pool, selected, gps_lbl, hdr, lb) = {
+        let (gps, gps_st, pool, selected, gps_lbl, hdr, lb) = {
             let mut inner = self.inner.borrow_mut();
             inner.updating_ui = true;
             (
                 inner.create_gps,
+                inner.gps_status.clone(),
                 inner.recruit_pool.clone(),
                 inner.selected_recruit_indices.clone(),
                 inner.create_gps_lbl.clone(),
@@ -1580,8 +1734,8 @@ impl PinePointState {
 
         let reg = detect_region(gps);
         gps_lbl.set_label(&format!(
-            "Anchor GPS: {:.5}, {:.5}\nSector: {} · Drop: {} · Archetype: {}",
-            gps.lat, gps.lon, reg.country, reg.resource_name, reg.operative_archetype
+            "Anchor GPS: {:.5}, {:.5} · {}\nSector: {} · Drop: {} · Archetype: {}",
+            gps.lat, gps.lon, gps_st, reg.country, reg.resource_name, reg.operative_archetype
         ));
         hdr.set_label(&format!(
             "Founding Operatives ({} / {})",
@@ -1660,13 +1814,14 @@ impl PinePointState {
     }
 
     fn refresh_directives_ui(&self) {
-        let (gps_lbl, refresh_lbl, dir_box, cell_opt) = {
+        let (gps_lbl, refresh_lbl, dir_box, cell_opt, gps_st) = {
             let inner = self.inner.borrow();
             (
                 inner.dir_gps_lbl.clone(),
                 inner.dir_refresh_lbl.clone(),
                 inner.directives_box.clone(),
                 inner.cell.clone(),
+                inner.gps_status.clone(),
             )
         };
         while let Some(c) = dir_box.first_child() {
@@ -1683,8 +1838,8 @@ impl PinePointState {
         }
 
         gps_lbl.set_label(&format!(
-            "Current GPS: {:.5}, {:.5} · Start within {:.0}m",
-            cell.current_gps.lat, cell.current_gps.lon, MISSION_START_RADIUS_M
+            "Current GPS: {:.5}, {:.5} · {} · Start <={:.0}m",
+            cell.current_gps.lat, cell.current_gps.lon, gps_st, MISSION_START_RADIUS_M
         ));
         let rem_week = cell.weekly_refresh_epoch.saturating_sub(now);
         refresh_lbl.set_label(&format!(
@@ -2400,7 +2555,11 @@ impl PinePointState {
             "PINEPOINT_RUST_SMOKE_OK create=ok outpost={outpost_ok} directives=ok ironman=ok abandon=ok max_min_w={max_w}"
         );
         TILE_CANVAS_CB.with(|slot| *slot.borrow_mut() = None);
-        self.inner.borrow_mut().cleaned_up = true;
+        {
+            let mut inner = self.inner.borrow_mut();
+            inner.cleaned_up = true;
+            inner.gps_stop.store(true, Ordering::Relaxed);
+        }
         win.close();
         app.quit();
     }

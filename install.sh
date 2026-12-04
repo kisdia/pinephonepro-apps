@@ -158,6 +158,7 @@ sudo chmod 0755 /usr/local/bin/pinetrip
 # 2. Install GeoClue2, Polkit & NetworkManager hotspot forwarding permissions
 sudo install -m 0644 "$REPO_DIR/pinecamera/packaging/geoclue/pinecamera.conf" /etc/geoclue/conf.d/pinecamera.conf
 sudo install -m 0644 "$REPO_DIR/pinenav/packaging/geoclue/pinenav.conf" /etc/geoclue/conf.d/pinenav.conf
+sudo install -m 0644 "$REPO_DIR/pinepoint/packaging/geoclue/pinepoint.conf" /etc/geoclue/conf.d/pinepoint.conf
 sudo install -d /etc/polkit-1/rules.d /etc/NetworkManager/dispatcher.d
 sudo install -m 0644 "$REPO_DIR/pinenav/packaging/polkit/50-pinenav-gps.rules" /etc/polkit-1/rules.d/50-pinenav-gps.rules
 sudo install -m 0644 "$REPO_DIR/pinenet/packaging/polkit/51-pinenet-network.rules" /etc/polkit-1/rules.d/51-pinenet-network.rules

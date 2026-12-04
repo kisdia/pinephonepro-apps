@@ -15,6 +15,25 @@ use std::process;
 
 fn main() {
     let args: Vec<String> = env::args().collect();
+    if args.iter().any(|a| a == "--gps-probe") {
+        let snap = geo::poll_gps_snapshot();
+        match snap.point {
+            Some(pt) => {
+                println!(
+                    "GPS_PROBE_OK lat={:.6} lon={:.6} acc={:?} src={} sats={}/{}",
+                    pt.lat, pt.lon, snap.accuracy_m, snap.source, snap.sats_tracking, snap.sats_in_view
+                );
+                process::exit(0);
+            }
+            None => {
+                println!(
+                    "GPS_PROBE_SEARCHING sats={}/{} fallback={:?}",
+                    snap.sats_tracking, snap.sats_in_view, snap.fallback_desc
+                );
+                process::exit(1);
+            }
+        }
+    }
     let smoke_test = args.iter().any(|a| a == "--smoke-test");
 
     let app = adw::Application::builder()

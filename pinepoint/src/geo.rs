@@ -30,11 +30,7 @@ pub struct GeoPoint {
 
 impl Default for GeoPoint {
     fn default() -> Self {
-        // Fallback default coordinate until live GPS fix arrives
-        Self {
-            lat: 51.5074,
-            lon: -0.1278,
-        }
+        Self { lat: 0.0, lon: 0.0 }
     }
 }
 

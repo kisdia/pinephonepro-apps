@@ -216,10 +216,10 @@ install -m 0644 "$REPO_DIR/pinepoint/packaging/org.pinephone.PinePoint.svg" "$IC
 install -m 0644 "$REPO_DIR/wallpapers/"*.jpg "$WALLPAPER_DIR/"
 
 if command -v gsettings >/dev/null 2>&1; then
-  gsettings set org.gnome.desktop.background picture-uri "file://$WALLPAPER_DIR/pinephone-cyber-night.jpg" || true
-  gsettings set org.gnome.desktop.background picture-uri-dark "file://$WALLPAPER_DIR/pinephone-cyber-night.jpg" || true
+  gsettings set org.gnome.desktop.background picture-uri "file://$WALLPAPER_DIR/pinephone-space.jpg" || true
+  gsettings set org.gnome.desktop.background picture-uri-dark "file://$WALLPAPER_DIR/pinephone-space.jpg" || true
   gsettings set org.gnome.desktop.background picture-options "zoom" || true
-  gsettings set org.gnome.desktop.screensaver picture-uri "file://$WALLPAPER_DIR/pinephone-cyber-night.jpg" || true
+  gsettings set org.gnome.desktop.screensaver picture-uri "file://$WALLPAPER_DIR/pinephone-space.jpg" || true
   gsettings set org.gnome.desktop.screensaver picture-options "zoom" || true
   gsettings set sm.puri.phosh.plugins quick-settings "['wifi-hotspot-quick-setting', 'mobile-data-quick-setting', 'screenshot-quick-setting']" || true
 fi

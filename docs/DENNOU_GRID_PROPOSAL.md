@@ -1,5 +1,6 @@
 # Game Concept & Architecture Proposal: **Dennou Grid**
 ### A Privacy-First Geolocation & Semantic-Vision Cyberspace Game for PinePhone Pro
+**Version**: 0.1 Alpha
 
 ---
 

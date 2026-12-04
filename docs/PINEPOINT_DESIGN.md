@@ -1,5 +1,6 @@
 # PinePoint — Location-Based X-COM Resistance Game Design Notes
 
+**Version**: 0.1 Alpha  
 **Platform**: PinePhone Pro (Mobian / Debian / Phosh Wayland, ARM64 RK3399S)  
 **Engine Stack**: Native Rust + GTK4 + Libadwaita + Cairo 2D Canvas + Cached OpenStreetMap Tiles + ModemManager / GeoClue2 GPS
 
@@ -22,7 +23,7 @@ Unlike arcade AR games where a distant avatar taps targets safely from a couch, 
 
 ### A. Title Screen, Base Creation & Outposts
 - **Title Screen**: Launches to a dedicated command title screen offering **Start New Cell** (when none exists) or **Continue Cell** (resuming straight into any active Ironman mission or directive board).
-- **Establishing the Home Base**: Players travel to their chosen starting GPS coordinate, enter a Cell / Base Name, and select **4 founding operatives** from a localized regional candidate pool.
+- **Establishing the Home Base**: Players physically travel to their chosen starting location and **must acquire an active live GNSS/GPS lock** (no default/fallback coordinates are permitted) before naming the Cell/Base and selecting **4 founding operatives** from a localized regional candidate pool.
 - **Outposts**: Players can establish forward **Outposts** (`>= 500 m` apart, costing `12 Salvage + 4 Tech`) at other real-world locations, expanding the sectors where Pine Point dispatches directives.
 - **Home Base Functions**:
   - **Command Hub & Infirmary**: Automatically heals wounded operatives after victories and tracks campaign records.

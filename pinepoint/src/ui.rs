@@ -42,6 +42,7 @@ fn schedule_canvas_redraw() {
 }
 
 pub const APP_ID: &str = "org.pinephone.PinePoint";
+pub const GAME_VERSION: &str = "0.1 Alpha";
 const STYLE_CSS: &str = include_str!("../style.css");
 const OSM_ZOOM: u32 = 17;
 
@@ -61,7 +62,9 @@ struct PinePointInner {
     create_gps_lbl: gtk4::Label,
     create_recruits_hdr: gtk4::Label,
     create_listbox: gtk4::ListBox,
-    create_gps: GeoPoint,
+    create_reroll_btn: gtk4::Button,
+    create_confirm_btn: gtk4::Button,
+    create_gps: Option<GeoPoint>,
     recruit_pool: Vec<Operative>,
     selected_recruit_indices: Vec<usize>,
     recruit_seed: u64,
@@ -165,11 +168,6 @@ impl PinePointState {
                 let _ = save_state(c);
             }
         }
-        let default_gps = loaded_cell
-            .as_ref()
-            .map(|c| c.current_gps)
-            .unwrap_or_default();
-        let initial_pool = generate_initial_recruit_pool(default_gps, now_unix_secs());
 
         let window = adw::ApplicationWindow::builder()
             .application(app)
@@ -201,9 +199,9 @@ impl PinePointState {
         let hero_title = gtk4::Label::new(Some("PINEPOINT"));
         hero_title.set_xalign(0.0);
         hero_title.add_css_class("pp-title");
-        let hero_sub = gtk4::Label::new(Some(
-            "GPS Resistance Command · Encrypted Uplink from Secret HQ Pine Point",
-        ));
+        let hero_sub = gtk4::Label::new(Some(&format!(
+            "v{GAME_VERSION} · GPS Resistance Command · Secret HQ Pine Point"
+        )));
         hero_sub.set_xalign(0.0);
         hero_sub.set_wrap(true);
         hero_sub.set_wrap_mode(pango::WrapMode::WordChar);
@@ -300,7 +298,8 @@ impl PinePointState {
         // ================= SCREEN 3: ACTIVE GAME SHELL =================
         let toolbar = adw::ToolbarView::new();
         let header = adw::HeaderBar::new();
-        let title_w = adw::WindowTitle::new("PinePoint", "Central Command Uplink");
+        let title_w =
+            adw::WindowTitle::new("PinePoint", &format!("Central Command · v{GAME_VERSION}"));
         header.set_title_widget(Some(&title_w));
         toolbar.add_top_bar(&header);
 
@@ -698,9 +697,11 @@ impl PinePointState {
                 create_gps_lbl,
                 create_recruits_hdr,
                 create_listbox,
-                create_gps: default_gps,
-                recruit_pool: initial_pool,
-                selected_recruit_indices: vec![0, 1, 2, 3],
+                create_reroll_btn: create_reroll_btn.clone(),
+                create_confirm_btn: create_confirm_btn.clone(),
+                create_gps: None,
+                recruit_pool: Vec::new(),
+                selected_recruit_indices: Vec::new(),
                 recruit_seed: now_unix_secs(),
                 dir_gps_lbl,
                 dir_refresh_lbl,
@@ -816,14 +817,23 @@ impl PinePointState {
 
         let s = self.clone();
         w.create_reroll_btn.connect_clicked(move |_| {
-            {
+            let locked = {
                 let mut inner = s.inner.borrow_mut();
-                inner.recruit_seed = inner.recruit_seed.wrapping_add(1);
-                inner.recruit_pool =
-                    generate_initial_recruit_pool(inner.create_gps, inner.recruit_seed);
-                inner.selected_recruit_indices = vec![0, 1, 2, 3];
+                if let Some(gps) = inner.create_gps {
+                    inner.recruit_seed = inner.recruit_seed.wrapping_add(1);
+                    inner.recruit_pool =
+                        generate_initial_recruit_pool(gps, inner.recruit_seed);
+                    inner.selected_recruit_indices = vec![0, 1, 2, 3];
+                    true
+                } else {
+                    false
+                }
+            };
+            if locked {
+                s.refresh_create_ui();
+            } else {
+                s.show_toast("Acquire a real GPS lock first");
             }
-            s.refresh_create_ui();
         });
 
         let s = self.clone();
@@ -1268,9 +1278,10 @@ impl PinePointState {
                 .and_then(|c| c.active_mission.as_ref())
                 .is_some();
             if !has_cell {
-                inner.recruit_pool =
-                    generate_initial_recruit_pool(inner.create_gps, inner.recruit_seed);
-                inner.selected_recruit_indices = vec![0, 1, 2, 3];
+                inner.create_gps = None;
+                inner.last_live_gps = None;
+                inner.recruit_pool.clear();
+                inner.selected_recruit_indices.clear();
             }
             (
                 has_cell,
@@ -1299,13 +1310,17 @@ impl PinePointState {
     fn confirm_create_cell(&self) {
         let res: Result<(gtk4::Stack, adw::ViewStack, gtk4::Stack), String> = {
             let mut inner = self.inner.borrow_mut();
+            let Some(gps) = inner.create_gps else {
+                drop(inner);
+                self.show_toast("Real GPS lock required before initializing Home Base");
+                return;
+            };
             if inner.selected_recruit_indices.is_empty()
                 || inner.selected_recruit_indices.len() > INITIAL_TEAM_SIZE
             {
                 Err("Select 1 to 4 founding operatives".to_string())
             } else {
                 let name = inner.create_name_entry.text().to_string();
-                let gps = inner.create_gps;
                 let recruits: Vec<Operative> = inner
                     .selected_recruit_indices
                     .iter()
@@ -1388,36 +1403,37 @@ impl PinePointState {
 
     fn apply_gps_snapshot(&self, snap: GpsSnapshot, silent: bool) {
         let status_str = Self::format_gnss_status(&snap);
-        let (has_cell, moved_far, region_changed, should_update_create, gps_lbl_create, gps_lbl_dir) = {
+        let (has_cell, moved_far, rebuild_create, gps_lbl_create, gps_lbl_dir) = {
             let mut inner = self.inner.borrow_mut();
             inner.gps_status = status_str.clone();
             let has_cell = inner.cell.is_some();
             let mut moved = false;
-            let mut reg_chg = false;
-            let mut upd_create = false;
+            let mut rebuild_c = false;
             if let Some(pt) = snap.point {
                 let prev = inner.last_live_gps;
                 moved = prev.is_none_or(|p| haversine_meters(p, pt) >= 3.0);
                 if moved {
                     inner.last_live_gps = Some(pt);
-                    if !has_cell {
-                        reg_chg =
-                            detect_region(inner.create_gps).country != detect_region(pt).country;
-                        inner.create_gps = pt;
-                        if reg_chg {
-                            inner.recruit_pool =
-                                generate_initial_recruit_pool(pt, inner.recruit_seed);
-                            inner.selected_recruit_indices = vec![0, 1, 2, 3];
-                        }
-                        upd_create = true;
+                }
+                if !has_cell {
+                    let first_lock = inner.create_gps.is_none();
+                    let reg_chg = inner
+                        .create_gps
+                        .map(|old| detect_region(old).country != detect_region(pt).country)
+                        .unwrap_or(true);
+                    inner.create_gps = Some(pt);
+                    if first_lock || reg_chg || inner.recruit_pool.is_empty() {
+                        inner.recruit_pool =
+                            generate_initial_recruit_pool(pt, inner.recruit_seed);
+                        inner.selected_recruit_indices = vec![0, 1, 2, 3];
+                        rebuild_c = true;
                     }
                 }
             }
             (
                 has_cell,
                 moved,
-                reg_chg,
-                upd_create,
+                rebuild_c,
                 inner.create_gps_lbl.clone(),
                 inner.dir_gps_lbl.clone(),
             )
@@ -1426,15 +1442,14 @@ impl PinePointState {
         if let Some(pt) = snap.point {
             if has_cell && (moved_far || !silent) {
                 self.apply_new_gps(pt);
-            } else if region_changed {
+            } else if rebuild_create {
                 self.refresh_create_ui();
-            } else if should_update_create || !has_cell {
-                let c_gps = self.inner.borrow().create_gps;
-                let reg = detect_region(c_gps);
+            } else if !has_cell {
+                let reg = detect_region(pt);
                 gps_lbl_create.set_label(&format!(
                     "Anchor GPS: {:.5}, {:.5} · {}\nSector: {} · Drop: {} · Archetype: {}",
-                    c_gps.lat,
-                    c_gps.lon,
+                    pt.lat,
+                    pt.lon,
                     status_str,
                     reg.country,
                     reg.resource_name,
@@ -1446,17 +1461,23 @@ impl PinePointState {
             }
         } else {
             if !has_cell {
-                let c_gps = self.inner.borrow().create_gps;
-                let reg = detect_region(c_gps);
-                gps_lbl_create.set_label(&format!(
-                    "Anchor GPS: {:.5}, {:.5} · {}\nSector: {} · Drop: {} · Archetype: {}",
-                    c_gps.lat,
-                    c_gps.lon,
-                    status_str,
-                    reg.country,
-                    reg.resource_name,
-                    reg.operative_archetype
-                ));
+                let c_gps_opt = self.inner.borrow().create_gps;
+                if let Some(c_gps) = c_gps_opt {
+                    let reg = detect_region(c_gps);
+                    gps_lbl_create.set_label(&format!(
+                        "Anchor GPS: {:.5}, {:.5} · {}\nSector: {} · Drop: {} · Archetype: {}",
+                        c_gps.lat,
+                        c_gps.lon,
+                        status_str,
+                        reg.country,
+                        reg.resource_name,
+                        reg.operative_archetype
+                    ));
+                } else {
+                    gps_lbl_create.set_label(&format!(
+                        "Anchor GPS: Waiting for real GPS lock…\nStatus: {status_str}\nMove to your chosen location (clear sky/window) and acquire a GPS fix to initialize."
+                    ));
+                }
             } else {
                 let cur = self.inner.borrow().cell.as_ref().unwrap().current_gps;
                 gps_lbl_dir.set_label(&format!(
@@ -1513,7 +1534,7 @@ impl PinePointState {
                 }
                 let _ = save_state(cell);
             } else {
-                inner.create_gps = pt;
+                inner.create_gps = Some(pt);
             }
         }
         self.after_mission_action();
@@ -1654,10 +1675,11 @@ impl PinePointState {
             inner.cell = None;
             inner.staging_directive_id = None;
             inner.staging_op_ids.clear();
+            inner.create_gps = None;
+            inner.last_live_gps = None;
             inner.recruit_seed = inner.recruit_seed.wrapping_add(1);
-            inner.recruit_pool =
-                generate_initial_recruit_pool(inner.create_gps, inner.recruit_seed);
-            inner.selected_recruit_indices = vec![0, 1, 2, 3];
+            inner.recruit_pool.clear();
+            inner.selected_recruit_indices.clear();
             inner.root_stack.clone()
         };
         root_stack.set_visible_child_name("title");
@@ -1718,7 +1740,7 @@ impl PinePointState {
     }
 
     fn refresh_create_ui(&self) {
-        let (gps, gps_st, pool, selected, gps_lbl, hdr, lb) = {
+        let (gps_opt, gps_st, pool, selected, gps_lbl, hdr, lb, reroll_btn, confirm_btn) = {
             let mut inner = self.inner.borrow_mut();
             inner.updating_ui = true;
             (
@@ -1729,7 +1751,31 @@ impl PinePointState {
                 inner.create_gps_lbl.clone(),
                 inner.create_recruits_hdr.clone(),
                 inner.create_listbox.clone(),
+                inner.create_reroll_btn.clone(),
+                inner.create_confirm_btn.clone(),
             )
+        };
+
+        while let Some(c) = lb.first_child() {
+            lb.remove(&c);
+        }
+
+        let Some(gps) = gps_opt else {
+            gps_lbl.set_label(&format!(
+                "Anchor GPS: Waiting for real GPS lock…\nStatus: {gps_st}\nMove to your chosen location (clear sky/window) and acquire a GPS fix to initialize."
+            ));
+            hdr.set_label("Founding Operatives (Requires GPS Lock)");
+            reroll_btn.set_sensitive(false);
+            confirm_btn.set_sensitive(false);
+            confirm_btn.set_label("Waiting for GPS Lock…");
+            let wait_row = adw::ActionRow::builder()
+                .use_markup(false)
+                .title("Waiting for real GPS coordinates…")
+                .subtitle("Regional recruits unlock once GNSS acquires a fix.")
+                .build();
+            lb.append(&wait_row);
+            self.inner.borrow_mut().updating_ui = false;
+            return;
         };
 
         let reg = detect_region(gps);
@@ -1742,10 +1788,9 @@ impl PinePointState {
             selected.len(),
             INITIAL_TEAM_SIZE
         ));
-
-        while let Some(c) = lb.first_child() {
-            lb.remove(&c);
-        }
+        reroll_btn.set_sensitive(true);
+        confirm_btn.set_sensitive(true);
+        confirm_btn.set_label("Initialize Home Base Here");
         for (idx, op) in pool.iter().enumerate() {
             let chk = gtk4::CheckButton::new();
             chk.set_active(selected.contains(&idx));
@@ -2488,14 +2533,38 @@ impl PinePointState {
         max_w = max_w.max(mw);
         assert!(mw <= 360, "Title screen width {mw} > 360px");
 
-        // 2. Enter Base Creation screen and initialize a new Ironman cell
+        // 2. Enter Base Creation screen and verify hard GPS lock gate before creation
         self.handle_title_primary();
         assert_eq!(root_stack.visible_child_name().as_deref(), Some("create"));
+        {
+            let inner = self.inner.borrow();
+            assert!(inner.create_gps.is_none(), "Create must start with no default coords");
+            assert!(!inner.create_confirm_btn.is_sensitive(), "Create button must be locked without GPS");
+        }
         let (mw, _, _, _) = win.measure(gtk4::Orientation::Horizontal, -1);
         max_w = max_w.max(mw);
         assert!(mw <= 360, "Create screen width {mw} > 360px");
 
         self.inner.borrow().create_name_entry.set_text("SmokeCell-01");
+        self.confirm_create_cell();
+        assert!(self.inner.borrow().cell.is_none(), "Hard GPS lock gate must reject creation without fix");
+
+        // Supply a live GPS fix and verify base creation unlocks cleanly
+        self.apply_gps_snapshot(
+            GpsSnapshot {
+                point: Some(GeoPoint {
+                    lat: 51.5922,
+                    lon: -1.4268,
+                }),
+                accuracy_m: Some(5.0),
+                source: "Smoke GNSS".to_string(),
+                sats_tracking: 6,
+                sats_in_view: 12,
+                fallback_desc: None,
+            },
+            true,
+        );
+        assert!(self.inner.borrow().create_confirm_btn.is_sensitive());
         self.confirm_create_cell();
         assert_eq!(root_stack.visible_child_name().as_deref(), Some("game"));
         assert!(crate::state::save_file_path().is_file(), "Ironman save must exist");
@@ -2552,7 +2621,7 @@ impl PinePointState {
         assert!(!crate::state::save_file_path().exists(), "Save must be deleted on abandon");
 
         println!(
-            "PINEPOINT_RUST_SMOKE_OK create=ok outpost={outpost_ok} directives=ok ironman=ok abandon=ok max_min_w={max_w}"
+            "PINEPOINT_RUST_SMOKE_OK create=ok gps_gate=ok outpost={outpost_ok} directives=ok ironman=ok abandon=ok max_min_w={max_w}"
         );
         TILE_CANVAS_CB.with(|slot| *slot.borrow_mut() = None);
         {

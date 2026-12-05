@@ -144,6 +144,12 @@ Fast native Rust GTK4 + Libadwaita + VTE 4 mobile console terminal tailored for 
 Mobile-first native Rust GTK4 + Libadwaita Wireshark packet analyzer powered by Debian `tshark`:
 - **Live Capture & PCAP Inspection**: non-promiscuous (`-p`) local interface capture (`any`, `wlan0`, `wwu1i4`, `usb0`, `lo`), `.pcap`/`.pcapng` file browser, quick demo diagnostic capture, Wireshark display filter chips (`dns`, `tcp`, `tls`, `http`, `udp`), protocol hierarchy stats, and full `tshark -V`/`-x` packet dissection tree & hex dump inspector
 
+### 20. PineContacts (`org.pinephone.PineContacts`)
+Fast native Rust GTK4 + Libadwaita contacts book, encrypted Black Book vault, and password manager:
+- **Simple Fast Address Book**: clean name + avatar list hiding contact details until tapped, optional photos, notes, WhatsApp, WeChat ID, LinkedIn, Instagram, Matrix ID with in-person SAS verification + GPS proof, and Business Marketing / CRM opt-in + CSV export
+- **Encrypted Black Book & Password Manager**: PBKDF2-HMAC-SHA256 + RFC 8439 ChaCha20-Poly1305 AEAD encrypted `blackbook.enc` (with vault-embedded private photos) and `passwords.enc` featuring a CSPRNG generator, strength meter, 30s auto-clearing clipboard copy, and live RFC 6238 2FA TOTP codes
+- **AI Context Metadata & Capture**: automatically records added time/day, GPS coordinates, Nominatim place, and Open-Meteo weather with natural-language search (e.g. `"Hilton stormy night"`), plus rear-camera business card scanning (`tesseract-ocr` / Gemini), voice recording capture, public web auto-fill, vCard import, and daily SD card backup (`/media/sd/Backups/PineContacts/`)
+
 ## Documentation, Proposals & Kernel Patches
 
 - **Changelog**: [`CHANGELOG.md`](CHANGELOG.md) — detailed log of recent app, game, UI, and shell additions.
@@ -163,7 +169,7 @@ sudo apt install \
   gstreamer1.0-tools gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-gtk4 \
   libcamera-tools libcamera-ipa v4l-utils libzbar0 wireguard-tools nodejs \
   python3-pil python3-numpy python3-opencv python3-requests python3-cairo python3-qrcode \
-  python3-icalendar python3-dateutil
+  python3-icalendar python3-dateutil tesseract-ocr tesseract-ocr-eng
 pip3 install --user --upgrade "yt-dlp[default]"
 ```
 
@@ -174,7 +180,7 @@ chmod +x install.sh
 ./install.sh
 ```
 
-Then launch `PineCamera`, `PineNav`, `Nextcloud`, `Nextcloud Talk`, `VPN & Hotspot`, `PineTube`, `PineIDE`, `PineMail`, `PineCal`, `PineWhatsApp`, `PineBrowse`, `PineDoctor`, `Trip.com`, `PineFit`, `PineGuard`, `PineNews`, `PineNotes`, `PineTerm`, `PineShark`, `SHARDLINE`, or `PinePoint` from Phosh or via CLI (`pinecamera`, `pinenav`, `pinecloud`, `pinetalk`, `pinenet`, `pinetube`, `pineide`, `pinemail`, `pinecal`, `pinewhatsapp`, `pinebrowse`, `pinedoctor`, `pinetrip`, `pinefit`, `pineguard`, `pinenews`, `pinenotes`, `pineterm`, `pineshark`, `shardline`, `pinepoint`). See [`DEPLOYMENT.md`](DEPLOYMENT.md) for a full new-phone walkthrough.
+Then launch `PineCamera`, `PineNav`, `Nextcloud`, `Nextcloud Talk`, `VPN & Hotspot`, `PineTube`, `PineIDE`, `PineMail`, `PineCal`, `PineWhatsApp`, `PineBrowse`, `PineDoctor`, `Trip.com`, `PineFit`, `PineGuard`, `PineNews`, `PineNotes`, `PineTerm`, `PineShark`, `PineContacts`, `SHARDLINE`, or `PinePoint` from Phosh or via CLI (`pinecamera`, `pinenav`, `pinecloud`, `pinetalk`, `pinenet`, `pinetube`, `pineide`, `pinemail`, `pinecal`, `pinewhatsapp`, `pinebrowse`, `pinedoctor`, `pinetrip`, `pinefit`, `pineguard`, `pinenews`, `pinenotes`, `pineterm`, `pineshark`, `pinecontacts`, `shardline`, `pinepoint`). See [`DEPLOYMENT.md`](DEPLOYMENT.md) for a full new-phone walkthrough.
 
 ---
 

@@ -141,6 +141,13 @@ if [ -f "$REPO_DIR/pinepoint/Cargo.toml" ] && command -v cargo >/dev/null 2>&1; 
   install -m 0755 "$REPO_DIR/pinepoint/target/release/pinepoint" "$HOME/.local/bin/pinepoint"
 fi
 
+if [ -f "$REPO_DIR/pinecontacts/Cargo.toml" ] && command -v cargo >/dev/null 2>&1; then
+  (cd "$REPO_DIR/pinecontacts" && cargo build --release)
+  sudo install -m 0755 "$REPO_DIR/pinecontacts/target/release/pinecontacts" /usr/local/bin/pinecontacts
+  mkdir -p "$HOME/.local/bin"
+  install -m 0755 "$REPO_DIR/pinecontacts/target/release/pinecontacts" "$HOME/.local/bin/pinecontacts"
+fi
+
 sudo tee /usr/local/bin/pinedoctor > /dev/null << EOF
 #!/usr/bin/env bash
 export PYTHONPATH="$REPO_DIR\${PYTHONPATH:+:\$PYTHONPATH}"
@@ -159,6 +166,7 @@ sudo chmod 0755 /usr/local/bin/pinetrip
 sudo install -m 0644 "$REPO_DIR/pinecamera/packaging/geoclue/pinecamera.conf" /etc/geoclue/conf.d/pinecamera.conf
 sudo install -m 0644 "$REPO_DIR/pinenav/packaging/geoclue/pinenav.conf" /etc/geoclue/conf.d/pinenav.conf
 sudo install -m 0644 "$REPO_DIR/pinepoint/packaging/geoclue/pinepoint.conf" /etc/geoclue/conf.d/pinepoint.conf
+sudo install -m 0644 "$REPO_DIR/pinecontacts/packaging/geoclue/pinecontacts.conf" /etc/geoclue/conf.d/pinecontacts.conf
 sudo install -d /etc/polkit-1/rules.d /etc/NetworkManager/dispatcher.d
 sudo install -m 0644 "$REPO_DIR/pinenav/packaging/polkit/50-pinenav-gps.rules" /etc/polkit-1/rules.d/50-pinenav-gps.rules
 sudo install -m 0644 "$REPO_DIR/pinenet/packaging/polkit/51-pinenet-network.rules" /etc/polkit-1/rules.d/51-pinenet-network.rules
@@ -192,6 +200,7 @@ install -m 0644 "$REPO_DIR/pinenotes/packaging/org.pinephone.PineNotes.desktop" 
 install -m 0644 "$REPO_DIR/pineterm/packaging/org.pinephone.PineTerm.desktop" "$APP_DIR/"
 install -m 0644 "$REPO_DIR/pineshark/packaging/org.pinephone.PineShark.desktop" "$APP_DIR/"
 install -m 0644 "$REPO_DIR/pinepoint/packaging/org.pinephone.PinePoint.desktop" "$APP_DIR/"
+install -m 0644 "$REPO_DIR/pinecontacts/packaging/org.pinephone.PineContacts.desktop" "$APP_DIR/"
 install -m 0644 "$REPO_DIR/pinecamera/packaging/org.pinephone.PineCamera.svg" "$ICON_DIR/"
 install -m 0644 "$REPO_DIR/pinenav/packaging/org.pinephone.PineNav.svg" "$ICON_DIR/"
 install -m 0644 "$REPO_DIR/pinecloud/packaging/org.pinephone.PineCloud.svg" "$ICON_DIR/"
@@ -213,6 +222,7 @@ install -m 0644 "$REPO_DIR/pinenotes/packaging/org.pinephone.PineNotes.svg" "$IC
 install -m 0644 "$REPO_DIR/pineterm/packaging/org.pinephone.PineTerm.svg" "$ICON_DIR/"
 install -m 0644 "$REPO_DIR/pineshark/packaging/org.pinephone.PineShark.svg" "$ICON_DIR/"
 install -m 0644 "$REPO_DIR/pinepoint/packaging/org.pinephone.PinePoint.svg" "$ICON_DIR/"
+install -m 0644 "$REPO_DIR/pinecontacts/packaging/org.pinephone.PineContacts.svg" "$ICON_DIR/"
 install -m 0644 "$REPO_DIR/wallpapers/"*.jpg "$WALLPAPER_DIR/"
 
 if command -v gsettings >/dev/null 2>&1; then
@@ -273,4 +283,4 @@ exec /usr/bin/python3 -m pinetrip.main "\$@"
 EOF
 chmod 0755 "$HOME/.local/bin/pinetrip"
 
-echo "Done! Launch with 'pinecamera', 'pinenav', 'pinecloud', 'pinetalk', 'pinenet', 'pinetube', 'pineide', 'pinemail', 'pinecal', 'pinewhatsapp', 'pinebrowse', 'pinedoctor', 'pinetrip', 'pinepdf', 'pinefit', 'pineguard', 'pinenews', 'pinenotes', 'pineterm', 'pineshark', or 'pinepoint' (or via the app grid)."
+echo "Done! Launch with 'pinecamera', 'pinenav', 'pinecloud', 'pinetalk', 'pinenet', 'pinetube', 'pineide', 'pinemail', 'pinecal', 'pinewhatsapp', 'pinebrowse', 'pinedoctor', 'pinetrip', 'pinepdf', 'pinefit', 'pineguard', 'pinenews', 'pinenotes', 'pineterm', 'pineshark', 'pinecontacts', or 'pinepoint' (or via the app grid)."

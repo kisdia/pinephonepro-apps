@@ -1,0 +1,72 @@
+window.pinecontacts-window {
+  background-color: @window_bg_color;
+}
+
+.pc-card {
+  padding: 10px;
+  border-radius: 10px;
+  background-color: alpha(@card_bg_color, 0.92);
+  border: 1px solid alpha(@borders, 0.45);
+}
+
+.pc-hero {
+  padding: 14px 12px;
+  border-radius: 12px;
+  background-color: #0b1322;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+}
+
+.pc-black-hero {
+  padding: 14px 12px;
+  border-radius: 12px;
+  background-color: #111116;
+  border: 1px solid rgba(245, 158, 11, 0.55);
+}
+
+.pc-btn {
+  min-width: 0;
+  min-height: 30px;
+  padding: 2px 6px;
+  font-size: 0.80em;
+  font-weight: 700;
+  border-radius: 8px;
+}
+
+.pc-pill {
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 0.74em;
+  font-weight: 800;
+}
+
+.pc-pill-ok {
+  background-color: rgba(16, 185, 129, 0.22);
+  color: #6ee7b7;
+}
+
+.pc-pill-info {
+  background-color: rgba(56, 189, 248, 0.22);
+  color: #7dd3fc;
+}
+
+.pc-pill-warn {
+  background-color: rgba(245, 158, 11, 0.24);
+  color: #fcd34d;
+}
+
+.pc-meta {
+  font-size: 0.82em;
+  color: alpha(@window_fg_color, 0.78);
+}
+
+.pc-totp {
+  font-family: monospace;
+  font-size: 1.45em;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  color: #38bdf8;
+}
+
+.pc-mono {
+  font-family: monospace;
+}

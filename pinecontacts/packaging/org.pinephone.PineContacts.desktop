@@ -1,0 +1,13 @@
+[Desktop Entry]
+Name=PineContacts
+GenericName=Contacts & Vault
+Comment=Fast contacts book, encrypted Black Book vault, password manager, card scan & voice capture
+Exec=/home/mobian/.local/bin/pinecontacts
+Icon=org.pinephone.PineContacts
+Terminal=false
+Type=Application
+Categories=Office;ContactManagement;Utility;GTK;
+Keywords=contacts;addressbook;vault;blackbook;passwords;totp;ocr;
+StartupNotify=true
+StartupWMClass=org.pinephone.PineContacts
+X-Purism-FormFactor=Workstation;Mobile;

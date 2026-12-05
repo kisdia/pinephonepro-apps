@@ -1,0 +1,13 @@
+[Unit]
+Description=PineCall Background AI Phone Screening & Mission Scheduler
+After=graphical-session.target pipewire.service
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/home/mobian/.local/bin/pinecall --daemon
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

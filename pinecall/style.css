@@ -1,0 +1,93 @@
+window.pinecall-window {
+    background-color: #0f1218;
+}
+
+.pinecall-card {
+    background-color: rgba(255, 255, 255, 0.055);
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    border-radius: 12px;
+    padding: 10px 11px;
+}
+
+.active-call-banner {
+    background-color: rgba(45, 130, 255, 0.16);
+    border: 1px solid rgba(75, 160, 255, 0.45);
+    border-radius: 12px;
+    padding: 9px 11px;
+}
+
+.active-hold-banner {
+    background-color: rgba(255, 165, 20, 0.16);
+    border: 1px solid rgba(255, 175, 40, 0.50);
+    border-radius: 12px;
+    padding: 9px 11px;
+}
+
+.badge-pill {
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 800;
+    padding: 2px 7px;
+}
+
+.prio-critical {
+    background-color: rgba(255, 69, 58, 0.28);
+    color: #ff6961;
+}
+
+.prio-high {
+    background-color: rgba(255, 159, 10, 0.25);
+    color: #ffb340;
+}
+
+.prio-normal {
+    background-color: rgba(100, 149, 237, 0.24);
+    color: #82b1ff;
+}
+
+.prio-low {
+    background-color: rgba(142, 142, 147, 0.22);
+    color: #aeaeb2;
+}
+
+.prio-ok {
+    background-color: rgba(52, 199, 89, 0.22);
+    color: #4cd964;
+}
+
+.screen-on-pill {
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 3px 9px;
+    background-color: rgba(52, 199, 89, 0.24);
+    color: #4cd964;
+    border: 1px solid rgba(52, 199, 89, 0.45);
+}
+
+.screen-off-pill {
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 3px 9px;
+}
+
+.chip-btn {
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 4px 10px;
+}
+
+.compact-btn {
+    border-radius: 999px;
+    font-size: 12px;
+    padding: 5px 10px;
+}
+
+.transcript-box {
+    font-size: 12px;
+    background-color: rgba(0, 0, 0, 0.28);
+    border-radius: 8px;
+    padding: 7px 9px;
+}

@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=PineCall
+Comment=AI Phone Call Screening & Autonomous Call Mission Agent
+Exec=/home/mobian/.local/bin/pinecall %u
+Icon=org.pinephone.PineCall
+Terminal=false
+Categories=Network;Telephony;Utility;
+Keywords=Phone;Call;AI;Agent;Voicemail;Screening;Missions;
+MimeType=x-scheme-handler/tel;
+StartupNotify=true
+StartupWMClass=org.pinephone.PineCall
+X-Purism-FormFactor=Workstation;Mobile;

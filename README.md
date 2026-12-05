@@ -150,6 +150,12 @@ Fast native Rust GTK4 + Libadwaita contacts book, encrypted Black Book vault, an
 - **Encrypted Black Book & Password Manager**: PBKDF2-HMAC-SHA256 + RFC 8439 ChaCha20-Poly1305 AEAD encrypted `blackbook.enc` (with vault-embedded private photos) and `passwords.enc` featuring a CSPRNG generator, strength meter, 30s auto-clearing clipboard copy, and live RFC 6238 2FA TOTP codes
 - **AI Context Metadata & Capture**: automatically records added time/day, GPS coordinates, Nominatim place, and Open-Meteo weather with natural-language search (e.g. `"Hilton stormy night"`), plus rear-camera business card scanning (`tesseract-ocr` / Gemini), voice recording capture, public web auto-fill, vCard import, and daily SD card backup (`/media/sd/Backups/PineContacts/`)
 
+### 21. PineCall (`org.pinephone.PineCall`)
+Native GTK4 + Libadwaita AI Phone Call Screening & Autonomous Outbound Call Agent linked directly into PinePhone Pro telephony (`ModemManager1.Modem.Voice`, `callaudiod`, RT5640 ALSA mixer bridge, PipeWire, and `PineContacts`):
+- **Pluggable Voice Model API**: supports **Google Gemini Live** & **OpenAI Realtime** low-latency bidirectional audio WebSockets, plus **Gemini REST** and **OpenAI-compatible STT + LLM + TTS** (with local offline Piper TTS / OpenAI TTS / ElevenLabs) and one-tap Gemini API key import from PineIDE
+- **Background Knowledge & Priority Screening**: answers incoming calls instead of voicemail after a configurable ring delay, stores user background knowledge & callback hours, enforces editable intention rules (e.g., DHL/parcel deliveries -> High Priority, Hospital/GP -> Critical, Estate Agents -> Polite Decline & End), generates text summaries + full transcripts, and triggers urgent Phosh notifications
+- **Persistent Outbound Call Missions**: dials goal-driven tasks (book restaurant/hairdresser, find out why a parcel is held, book hospital appointments, navigate customer support menus, request callbacks), presses IVR DTMF tones (`SendDtmf`), waits patiently on silent or music hold, automatically schedules retries on no-answer/voicemail, supports optional `pinecall-daemon.service`, mid-call whispers, one-tap human **Take Over Call**, and an interactive dry-run simulator
+
 ## Documentation, Proposals & Kernel Patches
 
 - **Changelog**: [`CHANGELOG.md`](CHANGELOG.md) — detailed log of recent app, game, UI, and shell additions.

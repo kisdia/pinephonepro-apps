@@ -162,6 +162,13 @@ exec /usr/bin/python3 -m pinetrip.main "\$@"
 EOF
 sudo chmod 0755 /usr/local/bin/pinetrip
 
+sudo tee /usr/local/bin/pinecall > /dev/null << EOF
+#!/usr/bin/env bash
+export PYTHONPATH="$REPO_DIR\${PYTHONPATH:+:\$PYTHONPATH}"
+exec /usr/bin/python3 -m pinecall.main "\$@"
+EOF
+sudo chmod 0755 /usr/local/bin/pinecall
+
 # 2. Install GeoClue2, Polkit & NetworkManager hotspot forwarding permissions
 sudo install -m 0644 "$REPO_DIR/pinecamera/packaging/geoclue/pinecamera.conf" /etc/geoclue/conf.d/pinecamera.conf
 sudo install -m 0644 "$REPO_DIR/pinenav/packaging/geoclue/pinenav.conf" /etc/geoclue/conf.d/pinenav.conf
@@ -201,6 +208,7 @@ install -m 0644 "$REPO_DIR/pineterm/packaging/org.pinephone.PineTerm.desktop" "$
 install -m 0644 "$REPO_DIR/pineshark/packaging/org.pinephone.PineShark.desktop" "$APP_DIR/"
 install -m 0644 "$REPO_DIR/pinepoint/packaging/org.pinephone.PinePoint.desktop" "$APP_DIR/"
 install -m 0644 "$REPO_DIR/pinecontacts/packaging/org.pinephone.PineContacts.desktop" "$APP_DIR/"
+install -m 0644 "$REPO_DIR/pinecall/packaging/org.pinephone.PineCall.desktop" "$APP_DIR/"
 install -m 0644 "$REPO_DIR/pinecamera/packaging/org.pinephone.PineCamera.svg" "$ICON_DIR/"
 install -m 0644 "$REPO_DIR/pinenav/packaging/org.pinephone.PineNav.svg" "$ICON_DIR/"
 install -m 0644 "$REPO_DIR/pinecloud/packaging/org.pinephone.PineCloud.svg" "$ICON_DIR/"
@@ -223,6 +231,11 @@ install -m 0644 "$REPO_DIR/pineterm/packaging/org.pinephone.PineTerm.svg" "$ICON
 install -m 0644 "$REPO_DIR/pineshark/packaging/org.pinephone.PineShark.svg" "$ICON_DIR/"
 install -m 0644 "$REPO_DIR/pinepoint/packaging/org.pinephone.PinePoint.svg" "$ICON_DIR/"
 install -m 0644 "$REPO_DIR/pinecontacts/packaging/org.pinephone.PineContacts.svg" "$ICON_DIR/"
+install -m 0644 "$REPO_DIR/pinecall/packaging/org.pinephone.PineCall.svg" "$ICON_DIR/"
+SYSTEMD_USER_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+mkdir -p "$SYSTEMD_USER_DIR"
+install -m 0644 "$REPO_DIR/pinecall/packaging/pinecall-daemon.service" "$SYSTEMD_USER_DIR/"
+systemctl --user daemon-reload 2>/dev/null || true
 install -m 0644 "$REPO_DIR/wallpapers/"*.jpg "$WALLPAPER_DIR/"
 
 if command -v gsettings >/dev/null 2>&1; then
@@ -283,4 +296,11 @@ exec /usr/bin/python3 -m pinetrip.main "\$@"
 EOF
 chmod 0755 "$HOME/.local/bin/pinetrip"
 
-echo "Done! Launch with 'pinecamera', 'pinenav', 'pinecloud', 'pinetalk', 'pinenet', 'pinetube', 'pineide', 'pinemail', 'pinecal', 'pinewhatsapp', 'pinebrowse', 'pinedoctor', 'pinetrip', 'pinepdf', 'pinefit', 'pineguard', 'pinenews', 'pinenotes', 'pineterm', 'pineshark', 'pinecontacts', or 'pinepoint' (or via the app grid)."
+cat > "$HOME/.local/bin/pinecall" << EOF
+#!/usr/bin/env bash
+export PYTHONPATH="$REPO_DIR\${PYTHONPATH:+:\$PYTHONPATH}"
+exec /usr/bin/python3 -m pinecall.main "\$@"
+EOF
+chmod 0755 "$HOME/.local/bin/pinecall"
+
+echo "Done! Launch with 'pinecamera', 'pinenav', 'pinecloud', 'pinetalk', 'pinenet', 'pinetube', 'pineide', 'pinemail', 'pinecal', 'pinewhatsapp', 'pinebrowse', 'pinedoctor', 'pinetrip', 'pinepdf', 'pinefit', 'pineguard', 'pinenews', 'pinenotes', 'pineterm', 'pineshark', 'pinecontacts', 'pinecall', or 'pinepoint' (or via the app grid)."

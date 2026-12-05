@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import copy
+import json
 import os
 import threading
 import time
@@ -18,6 +19,13 @@ from .sudo_manager import SudoSession
 
 
 GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+
+
+def uses_interactions_api(model: str) -> bool:
+    """Return True when the selected model uses the google-genai Interactions API."""
+    low = (model or "").strip().lower()
+    return low == "gemini-4-neon" or "neon" in low
+
 
 SYSTEM_PROMPT = (
     "You are PineIDE Assistant running natively on the user's PinePhone Pro (Debian/Mobian ARM64). "
@@ -95,6 +103,29 @@ TOOL_DECLARATIONS = [
 ]
 
 
+def _build_interactions_tools() -> List[Dict[str, Any]]:
+    """Convert TOOL_DECLARATIONS into flat google-genai Interactions API function tools."""
+    out: List[Dict[str, Any]] = []
+    for decl in TOOL_DECLARATIONS[0]["function_declarations"]:
+        params = copy.deepcopy(decl.get("parameters") or {"type": "object", "properties": {}})
+        params["type"] = "object"
+        for prop in params.get("properties", {}).values():
+            if isinstance(prop, dict) and "type" in prop:
+                prop["type"] = str(prop["type"]).lower()
+        out.append(
+            {
+                "type": "function",
+                "name": decl["name"],
+                "description": decl.get("description", ""),
+                "parameters": params,
+            }
+        )
+    return out
+
+
+INTERACTIONS_TOOLS: List[Dict[str, Any]] = _build_interactions_tools()
+
+
 @dataclass
 class AgentResult:
     text: str
@@ -109,16 +140,23 @@ def _resolve_path(raw: str, workspace: str) -> Path:
 
 
 class GeminiSession:
-    """Maintains multi-turn conversation history and runs Gemini REST + tool calls."""
+    """Maintains multi-turn conversation history and runs Gemini REST or Interactions API + tools."""
 
     def __init__(self, sudo_session: SudoSession) -> None:
         self.sudo = sudo_session
         self.history: List[Dict[str, Any]] = []
+        self.last_interaction_id: Optional[str] = None
         self._lock = threading.Lock()
+
+    def reset_interaction_chain(self) -> None:
+        """Reset server-side Interactions API chain (e.g. when switching models)."""
+        with self._lock:
+            self.last_interaction_id = None
 
     def clear(self) -> None:
         with self._lock:
             self.history.clear()
+            self.last_interaction_id = None
 
     def get_history_snapshot(self) -> List[Dict[str, Any]]:
         """Return a thread-safe deep copy of current Gemini conversation history."""
@@ -130,6 +168,7 @@ class GeminiSession:
         sanitized = sanitize_history(entries)
         with self._lock:
             self.history = copy.deepcopy(sanitized)
+            self.last_interaction_id = None
 
     def _execute_tool(
         self,
@@ -298,6 +337,20 @@ class GeminiSession:
         if not user_parts:
             raise ValueError("Nothing to send.")
 
+        if uses_interactions_api(model):
+            return self._send_turn_interactions(
+                api_key=api_key,
+                model=model,
+                workspace=workspace,
+                user_parts=user_parts,
+                confirm_sudo=confirm_sudo,
+                on_confirm_sudo=on_confirm_sudo,
+                on_file_changed=on_file_changed,
+                on_tool_step=on_tool_step,
+                cancel_event=cancel_event,
+                max_tool_rounds=max(max_tool_rounds, 12),
+            )
+
         with self._lock:
             contents = copy.deepcopy(self.history[-16:])
             while contents and contents[0].get("role") != "user":
@@ -382,9 +435,189 @@ class GeminiSession:
 
         return AgentResult(text=reply_text, tool_logs=tool_logs)
 
+    def _build_interactions_input(
+        self, user_parts: List[Dict[str, Any]], prior_history: Optional[List[Dict[str, Any]]] = None
+    ) -> List[Dict[str, Any]]:
+        items: List[Dict[str, Any]] = []
+        if prior_history:
+            summary_lines = []
+            for entry in prior_history[-8:]:
+                role = str(entry.get("role") or "user").upper()
+                txts = [str(p.get("text") or "") for p in entry.get("parts", []) if isinstance(p, dict) and "text" in p]
+                joined = " ".join(t for t in txts if t).strip()
+                if joined:
+                    summary_lines.append(f"{role}: {joined[:1000]}")
+            if summary_lines:
+                items.append(
+                    {
+                        "type": "text",
+                        "text": "[Prior conversation context before switching to Gemini Neon]\n"
+                        + "\n".join(summary_lines),
+                    }
+                )
+
+        for part in user_parts:
+            if "text" in part and str(part["text"]).strip():
+                items.append({"type": "text", "text": str(part["text"])})
+            elif "inline_data" in part:
+                idata = part["inline_data"]
+                mime = str(idata.get("mime_type") or "")
+                b64 = str(idata.get("data") or "")
+                if mime.startswith("image/"):
+                    items.append({"type": "image", "data": b64, "mime_type": mime})
+                elif mime.startswith("audio/"):
+                    items.append({"type": "audio", "data": b64, "mime_type": mime})
+        return items
+
+    @staticmethod
+    def _extract_interaction_outputs(interaction: Any) -> Tuple[List[Tuple[str, str, Dict[str, Any]]], List[str]]:
+        fn_calls: List[Tuple[str, str, Dict[str, Any]]] = []
+        texts: List[str] = []
+        steps = getattr(interaction, "steps", None) or getattr(interaction, "outputs", None) or []
+        for step in steps:
+            stype = str(getattr(step, "type", "") or "")
+            if stype == "function_call":
+                fname = str(getattr(step, "name", "") or "")
+                call_id = str(getattr(step, "id", "") or getattr(step, "call_id", "") or fname)
+                raw_args = getattr(step, "arguments", None)
+                if isinstance(raw_args, dict):
+                    args_dict = raw_args
+                elif isinstance(raw_args, str):
+                    try:
+                        args_dict = json.loads(raw_args)
+                    except Exception:
+                        args_dict = {}
+                else:
+                    args_dict = {}
+                fn_calls.append((call_id, fname, args_dict))
+            elif stype == "model_output":
+                for blk in getattr(step, "content", None) or []:
+                    if getattr(blk, "type", "") == "text" and getattr(blk, "text", None):
+                        t = str(blk.text).strip()
+                        if t:
+                            texts.append(t)
+            elif stype == "text" and getattr(step, "text", None):
+                t = str(step.text).strip()
+                if t:
+                    texts.append(t)
+
+        if not texts:
+            out_txt = getattr(interaction, "output_text", None)
+            if out_txt and str(out_txt).strip():
+                texts.append(str(out_txt).strip())
+        return fn_calls, texts
+
+    def _create_genai_client(self, api_key: str) -> Any:
+        from google import genai
+
+        return genai.Client(api_key=api_key)
+
+    def _send_turn_interactions(
+        self,
+        *,
+        api_key: str,
+        model: str,
+        workspace: str,
+        user_parts: List[Dict[str, Any]],
+        confirm_sudo: bool,
+        on_confirm_sudo: Optional[Callable[[str], bool]],
+        on_file_changed: Optional[Callable[[str], None]],
+        on_tool_step: Optional[Callable[[str], None]],
+        cancel_event: Optional[threading.Event],
+        max_tool_rounds: int,
+    ) -> AgentResult:
+        with self._lock:
+            prev_id = self.last_interaction_id
+            prior_hist = None if prev_id else copy.deepcopy(self.history)
+
+        client = self._create_genai_client(api_key)
+        cur_input: Any = self._build_interactions_input(user_parts, prior_history=prior_hist)
+        tool_logs: List[str] = []
+        final_texts: List[str] = []
+        sys_inst = SYSTEM_PROMPT + f"\nActive workspace: {workspace}"
+
+        for _round in range(max_tool_rounds):
+            if cancel_event and cancel_event.is_set():
+                raise RuntimeError("Cancelled by user.")
+
+            kwargs: Dict[str, Any] = {
+                "model": model,
+                "input": cur_input,
+                "system_instruction": sys_inst,
+                "tools": INTERACTIONS_TOOLS,
+            }
+            if prev_id:
+                kwargs["previous_interaction_id"] = prev_id
+
+            interaction = client.interactions.create(**kwargs)
+            prev_id = getattr(interaction, "id", None) or prev_id
+            fn_calls, texts = self._extract_interaction_outputs(interaction)
+            if texts:
+                final_texts = texts
+            if not fn_calls:
+                break
+
+            fn_results: List[Dict[str, Any]] = []
+            for call_id, fname, fargs in fn_calls:
+                if cancel_event and cancel_event.is_set():
+                    raise RuntimeError("Cancelled by user.")
+                res_obj, log_line = self._execute_tool(
+                    name=fname,
+                    args=fargs,
+                    workspace=workspace,
+                    confirm_sudo=confirm_sudo,
+                    on_confirm_sudo=on_confirm_sudo,
+                    on_file_changed=on_file_changed,
+                )
+                tool_logs.append(log_line)
+                if on_tool_step:
+                    on_tool_step(log_line)
+                fn_results.append(
+                    {
+                        "type": "function_result",
+                        "name": fname,
+                        "call_id": call_id,
+                        "result": json.dumps(res_obj, ensure_ascii=False),
+                    }
+                )
+            cur_input = fn_results
+
+        archived_user_parts = []
+        for p in user_parts:
+            if "text" in p:
+                archived_user_parts.append({"text": str(p["text"])})
+            elif "inline_data" in p:
+                mime = p["inline_data"].get("mime_type", "media")
+                archived_user_parts.append({"text": f"[Attached {mime}]"})
+        if not archived_user_parts:
+            archived_user_parts.append({"text": "(Attached media)"})
+
+        reply_text = "\n\n".join(final_texts).strip() or "(Done.)"
+        with self._lock:
+            self.last_interaction_id = prev_id
+            self.history.append({"role": "user", "parts": archived_user_parts})
+            self.history.append({"role": "model", "parts": [{"text": reply_text}]})
+            if len(self.history) > 20:
+                self.history = self.history[-20:]
+                while self.history and self.history[0].get("role") != "user":
+                    self.history.pop(0)
+
+        return AgentResult(text=reply_text, tool_logs=tool_logs)
+
     def transcribe_audio(self, api_key: str, model: str, wav_bytes: bytes) -> str:
         if not api_key:
             raise ValueError("Gemini API key is not configured.")
+        if uses_interactions_api(model):
+            client = self._create_genai_client(api_key)
+            interaction = client.interactions.create(
+                model=model,
+                input=[
+                    {"type": "text", "text": "Transcribe this spoken prompt verbatim as plain text without commentary."},
+                    {"type": "audio", "data": base64.b64encode(wav_bytes).decode("ascii"), "mime_type": "audio/wav"},
+                ],
+            )
+            _, texts = self._extract_interaction_outputs(interaction)
+            return " ".join(texts).strip()
         payload = {
             "contents": [
                 {

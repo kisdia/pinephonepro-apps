@@ -794,10 +794,183 @@ class OpenAIRealtimeVoiceSession(BaseVoiceSession):
             await asyncio.gather(sender(), receiver())
 
 
+def _interactions_tool_declarations() -> List[Dict[str, Any]]:
+    return [{"type": "function", **spec} for spec in TOOL_SPECS]
+
+
+def _extract_interaction_parts(interaction: Any) -> Tuple[List[Tuple[str, str, Dict[str, Any]]], str]:
+    """Extract function calls and spoken text from a google-genai Interactions API response."""
+    fn_calls: List[Tuple[str, str, Dict[str, Any]]] = []
+    texts: List[str] = []
+    steps = getattr(interaction, "steps", None) or getattr(interaction, "outputs", None) or []
+    for step in steps:
+        stype = str(getattr(step, "type", "") or "")
+        if stype == "function_call":
+            fname = str(getattr(step, "name", "") or "")
+            call_id = str(getattr(step, "id", "") or getattr(step, "call_id", "") or fname)
+            raw_args = getattr(step, "arguments", None)
+            if isinstance(raw_args, dict):
+                args_dict = raw_args
+            elif isinstance(raw_args, str):
+                try:
+                    args_dict = json.loads(raw_args)
+                except Exception:
+                    args_dict = {}
+            else:
+                args_dict = {}
+            fn_calls.append((call_id, fname, args_dict))
+        elif stype == "model_output":
+            for blk in getattr(step, "content", None) or []:
+                if getattr(blk, "type", "") == "text" and getattr(blk, "text", None):
+                    t = str(blk.text).strip()
+                    if t:
+                        texts.append(t)
+        elif stype == "text" and getattr(step, "text", None):
+            t = str(step.text).strip()
+            if t:
+                texts.append(t)
+
+    if not texts:
+        out_txt = getattr(interaction, "output_text", None)
+        if out_txt and str(out_txt).strip():
+            texts.append(str(out_txt).strip())
+    return fn_calls, " ".join(texts).strip()
+
+
+class GeminiNeonInteractionsSession(BaseVoiceSession):
+    """Stateful multi-turn voice agent using gemini-4-neon & google-genai Interactions API."""
+
+    def __init__(self, config: PineCallConfig, system_prompt: str, callbacks: VoiceAgentCallbacks) -> None:
+        super().__init__(config, system_prompt, callbacks)
+        self._session = requests.Session()
+        self._interaction_id: Optional[str] = None
+        self._q: "queue.Queue[Optional[Tuple[str, Any]]]" = queue.Queue()
+        self._worker: Optional[threading.Thread] = None
+
+    def _create_client(self, api_key: str) -> Any:
+        from google import genai
+
+        return genai.Client(api_key=api_key)
+
+    def start(self) -> bool:
+        key = self.config.effective_api_key()
+        if not key:
+            if self.callbacks.on_error:
+                self.callbacks.on_error("Gemini Neon requires a Gemini API key.")
+            return False
+        self.running = True
+        self._worker = threading.Thread(target=self._loop, name="pinecall-neon", daemon=True)
+        self._worker.start()
+        return True
+
+    def stop(self) -> None:
+        self.running = False
+        self._q.put(None)
+
+    def send_utterance_pcm(self, mono_16k: bytes) -> None:
+        if self.running and mono_16k:
+            self._q.put(("audio", mono_16k))
+
+    def send_text_turn(self, text: str, role_note: str = "Caller") -> None:
+        if self.running and text.strip():
+            self._q.put(("text", (role_note, text.strip())))
+
+    def _run_interaction_turn(self, client: Any, cur_input: Any) -> None:
+        model = self.config.model or provider_default_model("gemini_neon")
+        tools = _interactions_tool_declarations()
+        spoken_chunks: List[str] = []
+
+        for _round in range(8):
+            if not self.running:
+                return
+            kwargs: Dict[str, Any] = {
+                "model": model,
+                "input": cur_input,
+                "system_instruction": self.system_prompt,
+                "tools": tools,
+            }
+            if self._interaction_id:
+                kwargs["previous_interaction_id"] = self._interaction_id
+
+            interaction = client.interactions.create(**kwargs)
+            self._interaction_id = getattr(interaction, "id", None) or self._interaction_id
+            fn_calls, text_out = _extract_interaction_parts(interaction)
+            if text_out:
+                spoken_chunks.append(text_out)
+            if not fn_calls:
+                break
+
+            fn_results: List[Dict[str, Any]] = []
+            for call_id, fname, fargs in fn_calls:
+                if self.callbacks.on_tool_action:
+                    self.callbacks.on_tool_action(fname, fargs)
+                fn_results.append(
+                    {
+                        "type": "function_result",
+                        "name": fname,
+                        "call_id": call_id,
+                        "result": json.dumps({"status": "ok"}),
+                    }
+                )
+            cur_input = fn_results
+
+        reply = " ".join(spoken_chunks).strip()
+        if reply:
+            if self.callbacks.on_transcript:
+                self.callbacks.on_transcript("AI", reply)
+            pcm = _tts_pcm16(self.config, reply, self._session)
+            if pcm and self.callbacks.on_ai_audio:
+                self.callbacks.on_ai_audio(pcm)
+
+    def _loop(self) -> None:
+        key = self.config.effective_api_key()
+        try:
+            client = self._create_client(key)
+        except Exception as exc:
+            if self.callbacks.on_error:
+                self.callbacks.on_error(f"google-genai client error: {exc}")
+            return
+        if self.callbacks.on_status:
+            self.callbacks.on_status("Gemini 4 Neon Interactions API ready")
+
+        while self.running:
+            item = self._q.get()
+            if item is None:
+                break
+            kind, payload = item
+            try:
+                if kind == "audio":
+                    wav = pcm16_to_wav_bytes(payload, sample_rate=16000)
+                    inp: Any = [
+                        {
+                            "type": "text",
+                            "text": (
+                                "Listen to this caller speech segment, respond naturally in 1-2 short phone sentences "
+                                "(or empty text if silently holding), and call any appropriate tools."
+                            ),
+                        },
+                        {
+                            "type": "audio",
+                            "data": base64.b64encode(wav).decode("ascii"),
+                            "mime_type": "audio/wav",
+                        },
+                    ]
+                    self._run_interaction_turn(client, inp)
+                elif kind == "text":
+                    role_note, txt = payload
+                    self._run_interaction_turn(client, f"[{role_note}]: {txt}")
+            except Exception as exc:
+                log.warning("GeminiNeonInteractionsSession error: %s", exc)
+                if self.callbacks.on_error:
+                    self.callbacks.on_error(f"Gemini Neon error: {exc}")
+
+
 def create_voice_session(
     config: PineCallConfig, system_prompt: str, callbacks: VoiceAgentCallbacks
 ) -> BaseVoiceSession:
     """Instantiate the configured Voice Model API backend."""
+    if config.provider == "gemini_neon" or (config.model or "").strip().lower() == "gemini-4-neon":
+        return GeminiNeonInteractionsSession(config, system_prompt, callbacks)
     if config.provider == "gemini_live":
         return GeminiLiveVoiceSession(config, system_prompt, callbacks)
     if config.provider == "openai_realtime":
@@ -837,7 +1010,16 @@ def summarize_call_transcript(
                 f"Mission context: {mission.title + ' -> ' + mission.mission_prompt if mission else 'Incoming Screening'}.\n\n"
                 f"TRANSCRIPT:\n{joined[:6000]}"
             )
-            if config.provider in ("gemini_live", "gemini_rest"):
+            if config.provider == "gemini_neon" or (config.model or "").strip().lower() == "gemini-4-neon":
+                from google import genai
+
+                client = genai.Client(api_key=key)
+                inter = client.interactions.create(
+                    model=config.model or "gemini-4-neon",
+                    input=prompt,
+                )
+                _, raw = _extract_interaction_parts(inter)
+            elif config.provider in ("gemini_live", "gemini_rest"):
                 model = "gemini-2.5-flash" if "native-audio" in config.model else (config.model or "gemini-2.5-flash")
                 r = requests.post(
                     GEMINI_REST_URL.format(model=model),
@@ -900,14 +1082,19 @@ def test_voice_api_connection(config: PineCallConfig) -> Tuple[bool, str]:
     if not key:
         return False, "No API key configured (add key in Settings or import from PineIDE)."
     try:
-        if config.provider in ("gemini_live", "gemini_rest"):
+        if config.provider in ("gemini_live", "gemini_rest", "gemini_neon"):
+            if config.provider == "gemini_neon":
+                from google import genai  # verify SDK importable
+
+                _ = genai
             r = requests.get(
                 "https://generativelanguage.googleapis.com/v1beta/models",
                 params={"key": key},
                 timeout=8.0,
             )
             if r.status_code == 200:
-                return True, f"Gemini API verified ({len(r.json().get('models', []))} models reachable)."
+                extra = " + google-genai Interactions API" if config.provider == "gemini_neon" else ""
+                return True, f"Gemini API verified ({len(r.json().get('models', []))} models reachable{extra})."
             return False, f"Gemini API returned HTTP {r.status_code}."
         base = (config.base_url or "https://api.openai.com/v1").rstrip("/")
         r = requests.get(

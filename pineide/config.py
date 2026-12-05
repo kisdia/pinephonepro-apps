@@ -14,6 +14,7 @@ MAX_SAVED_MESSAGES = 200
 MAX_HISTORY_TURNS = 20
 
 AVAILABLE_MODELS = [
+    ("gemini-4-neon", "4 Neon"),
     ("gemini-3.5-flash-lite", "3.5 Lite"),
     ("gemini-3.8-flash", "3.8 Flash"),
     ("gemini-3.5-flash", "3.5 Flash"),

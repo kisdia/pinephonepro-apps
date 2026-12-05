@@ -72,7 +72,7 @@ Lightweight, hardware-accelerated YouTube app built directly on GStreamer (`rkvd
 
 ### 6. PineIDE (`org.pinephone.PineIDE`)
 Lightweight, native GTK4 + Libadwaita mobile Gemini IDE built around `GtkSourceView 5`, `VTE 4`, PipeWire audio, and PipeWire `libcamera`:
-- **Multimodal Gemini Chat & Tool Agent (`pineide`)**: supports text prompts, open editor file context, multi-turn function calling (`list_files`, `read_file`, `write_file`, `edit_file`, `run_command`), and automatic editor reload
+- **Multimodal Gemini Chat & Tool Agent (`pineide`)**: supports **`gemini-4-neon`** via the official `google-genai` SDK **Interactions API** (`client.interactions.create` with stateful `previous_interaction_id` chaining, long decodes, and native `function_call`/`function_result` tool execution) alongside Flash models (`gemini-3.5-flash-lite`, `gemini-3.8-flash`, `gemini-3.5-flash`), open editor file context, `list_files` / `read_file` / `write_file` / `edit_file` / `run_command`, and automatic editor reload
 - **Push-to-Talk Voice Input**: hold the mic button to record 16 kHz mono WAV via PipeWire (`pw-record` / `parecord`) and release to send natively to Gemini or transcribe into the prompt box
 - **Direct Camera Input**: in-app PipeWire + `gtk4paintablesink` camera capture modal (with rear/front camera switch and file picker fallback) that attaches live photos straight into Gemini prompts
 - **Session-Only Root (`sudo`) Mode**: verify and hold a user-entered root/sudo password strictly in memory (never written to disk, never sent to Gemini), with per-command confirmation dialogs
@@ -152,7 +152,7 @@ Fast native Rust GTK4 + Libadwaita contacts book, encrypted Black Book vault, an
 
 ### 21. PineCall (`org.pinephone.PineCall`)
 Native GTK4 + Libadwaita AI Phone Call Screening & Autonomous Outbound Call Agent linked directly into PinePhone Pro telephony (`ModemManager1.Modem.Voice`, `callaudiod`, RT5640 ALSA mixer bridge, PipeWire, and `PineContacts`):
-- **Pluggable Voice Model API**: supports **Google Gemini Live** & **OpenAI Realtime** low-latency bidirectional audio WebSockets, plus **Gemini REST** and **OpenAI-compatible STT + LLM + TTS** (with local offline Piper TTS / OpenAI TTS / ElevenLabs) and one-tap Gemini API key import from PineIDE
+- **Pluggable Voice Model API**: supports **Gemini 4 Neon (`gemini-4-neon`)** via the official `google-genai` SDK **Interactions API** (`client.interactions.create` stateful multi-turn calls & tool loops), **Google Gemini Live** & **OpenAI Realtime** low-latency bidirectional audio WebSockets, plus **Gemini REST** and **OpenAI-compatible STT + LLM + TTS** (with local offline Piper TTS / OpenAI TTS / ElevenLabs) and one-tap Gemini API key import from PineIDE
 - **Background Knowledge & Priority Screening**: answers incoming calls instead of voicemail after a configurable ring delay, stores user background knowledge & callback hours, enforces editable intention rules (e.g., DHL/parcel deliveries -> High Priority, Hospital/GP -> Critical, Estate Agents -> Polite Decline & End), generates text summaries + full transcripts, and triggers urgent Phosh notifications
 - **Persistent Outbound Call Missions**: dials goal-driven tasks (book restaurant/hairdresser, find out why a parcel is held, book hospital appointments, navigate customer support menus, request callbacks), presses IVR DTMF tones (`SendDtmf`), waits patiently on silent or music hold, automatically schedules retries on no-answer/voicemail, supports optional `pinecall-daemon.service`, mid-call whispers, one-tap human **Take Over Call**, and an interactive dry-run simulator
 
@@ -183,7 +183,7 @@ sudo apt install \
   libcamera-tools libcamera-ipa v4l-utils libzbar0 wireguard-tools nodejs \
   python3-pil python3-numpy python3-opencv python3-requests python3-cairo python3-qrcode \
   python3-icalendar python3-dateutil tesseract-ocr tesseract-ocr-eng
-pip3 install --user --upgrade "yt-dlp[default]"
+pip3 install --user --upgrade "yt-dlp[default]" google-genai
 ```
 
 ## Installation

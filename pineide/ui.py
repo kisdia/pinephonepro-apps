@@ -404,6 +404,7 @@ class PineIDEWindow(Adw.ApplicationWindow):
         cur = self.config.get("model", ids[0])
         nxt = ids[(ids.index(cur) + 1) % len(ids)] if cur in ids else ids[0]
         self.config["model"] = nxt
+        self.gemini.reset_interaction_chain()
         save_config(self.config)
         self._refresh_header_state()
 
@@ -582,8 +583,11 @@ class PineIDEWindow(Adw.ApplicationWindow):
         dlg.add(page)
 
         def on_save(*_a) -> None:
+            old_model = self.config.get("model")
             self.config["api_key"] = key_row.get_text().strip()
             self.config["model"] = ids[model_row.get_selected()]
+            if self.config["model"] != old_model:
+                self.gemini.reset_interaction_chain()
             self.config["confirm_sudo"] = confirm_row.get_active()
             self.config["voice_auto_send"] = voice_row.get_active()
             self.config["include_open_file"] = file_ctx_row.get_active()

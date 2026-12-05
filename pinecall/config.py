@@ -12,6 +12,7 @@ DEFAULT_PIPER_MODEL = "/home/mobian/.local/share/piper-voices/en_US-ryan-medium.
 
 PROVIDER_CHOICES = [
     ("gemini_live", "Gemini Live (Bidirectional Audio)"),
+    ("gemini_neon", "Gemini 4 Neon (Interactions API)"),
     ("openai_realtime", "OpenAI Realtime (Bidirectional Audio)"),
     ("gemini_rest", "Gemini REST + Piper/TTS (Low Bandwidth)"),
     ("openai_compat", "OpenAI-Compatible STT + LLM + TTS"),
@@ -28,6 +29,7 @@ def provider_default_model(provider: str) -> str:
     """Return the recommended default model identifier for a Voice API provider."""
     defaults: Dict[str, str] = {
         "gemini_live": "gemini-2.5-flash-native-audio-preview-09-2025",
+        "gemini_neon": "gemini-4-neon",
         "openai_realtime": "gpt-4o-realtime-preview",
         "gemini_rest": "gemini-2.5-flash",
         "openai_compat": "gpt-4o-mini",
@@ -159,6 +161,6 @@ class PineCallConfig:
         """Return configured key or environment fallback (never persisted implicitly)."""
         if self.api_key.strip():
             return self.api_key.strip()
-        if self.provider in ("gemini_live", "gemini_rest"):
+        if self.provider in ("gemini_live", "gemini_rest", "gemini_neon"):
             return os.environ.get("GEMINI_API_KEY", "").strip()
         return os.environ.get("OPENAI_API_KEY", "").strip()

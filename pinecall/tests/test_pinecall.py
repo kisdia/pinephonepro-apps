@@ -16,12 +16,20 @@ import time
 import unittest
 from pathlib import Path
 
+from unittest import mock
+
 from pinecall.audio_bridge import RT5640CallBridge, UtteranceSegmenter, pcm16_to_wav_bytes, resample_pcm16
 from pinecall.call_controller import CallController
-from pinecall.config import PineCallConfig, detect_pineide_gemini_key
+from pinecall.config import PineCallConfig, detect_pineide_gemini_key, provider_default_model
 from pinecall.db import CallLog, ContactsResolver, IntentRule, Mission, PineCallDB
 from pinecall.telephony import CallInfo
-from pinecall.voice_engine import build_call_system_prompt, summarize_call_transcript
+from pinecall.voice_engine import (
+    GeminiNeonInteractionsSession,
+    VoiceAgentCallbacks,
+    build_call_system_prompt,
+    create_voice_session,
+    summarize_call_transcript,
+)
 
 
 class _FakeModem:
@@ -325,6 +333,72 @@ class PineCallCoreTests(unittest.TestCase):
             offline_only=True,
         )
         self.assertEqual(summ.priority, "critical")
+
+    def test_gemini_neon_interactions_voice_session_and_tools(self) -> None:
+        self.assertEqual(provider_default_model("gemini_neon"), "gemini-4-neon")
+        cfg = PineCallConfig(provider="gemini_neon", model="gemini-4-neon", api_key="dummy-neon-key")
+        transcripts = []
+        tools_called = []
+
+        cb = VoiceAgentCallbacks(
+            on_transcript=lambda sp, txt: transcripts.append((sp, txt)),
+            on_tool_action=lambda fn, args: tools_called.append((fn, args)),
+        )
+        sess = create_voice_session(cfg, "System instructions", cb)
+        self.assertIsInstance(sess, GeminiNeonInteractionsSession)
+
+        recorded_calls = []
+
+        class _Step:
+            def __init__(self, stype, *, sid="", name="", arguments=None, content=None):
+                self.type = stype
+                self.id = sid
+                self.name = name
+                self.arguments = arguments
+                self.content = content or []
+
+        class _Blk:
+            def __init__(self, text):
+                self.type = "text"
+                self.text = text
+
+        class _Inter:
+            def __init__(self, iid, steps, output_text=None):
+                self.id = iid
+                self.steps = steps
+                self.output_text = output_text
+
+        fake_seq = [
+            _Inter(
+                "ncall-1",
+                [_Step("function_call", sid="tc-1", name="mark_priority", arguments={"priority": "high", "reason": "DHL"})],
+            ),
+            _Inter(
+                "ncall-2",
+                [_Step("model_output", content=[_Blk("Understood, flagging your DHL delivery urgently.")])],
+                output_text="Understood, flagging your DHL delivery urgently.",
+            ),
+        ]
+
+        class _Client:
+            class _Ix:
+                @staticmethod
+                def create(**kwargs):
+                    recorded_calls.append(kwargs)
+                    return fake_seq.pop(0)
+
+            interactions = _Ix()
+
+        with mock.patch("pinecall.voice_engine._tts_pcm16", return_value=b"\x01\x00" * 160):
+            sess.running = True
+            sess._run_interaction_turn(_Client(), "[Caller]: This is DHL about your parcel.")
+
+        self.assertEqual(sess._interaction_id, "ncall-2")
+        self.assertEqual(recorded_calls[0]["model"], "gemini-4-neon")
+        self.assertEqual(recorded_calls[1]["previous_interaction_id"], "ncall-1")
+        self.assertEqual(recorded_calls[1]["input"][0]["type"], "function_result")
+        self.assertEqual(tools_called, [("mark_priority", {"priority": "high", "reason": "DHL"})])
+        self.assertEqual(transcripts, [("AI", "Understood, flagging your DHL delivery urgently.")])
 
 
 @unittest.skipUnless(shutil.which("phoc"), "phoc required for Wayland GTK4 UI integration test")

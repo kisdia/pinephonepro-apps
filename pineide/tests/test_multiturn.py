@@ -13,13 +13,14 @@ from pathlib import Path
 from unittest import mock
 
 from pineide.config import (
+    AVAILABLE_MODELS,
     clear_conversation,
     get_conversation_file,
     load_conversation,
     sanitize_history,
     save_conversation,
 )
-from pineide.gemini_client import GeminiSession
+from pineide.gemini_client import GeminiSession, uses_interactions_api
 from pineide.sudo_manager import SudoSession
 
 
@@ -160,6 +161,97 @@ class GeminiSessionMultiTurnTests(unittest.TestCase):
                     os.environ.pop("PINEIDE_CONFIG_DIR", None)
                 else:
                     os.environ["PINEIDE_CONFIG_DIR"] = old
+
+    def test_gemini_4_neon_interactions_api_tool_loop_and_chaining(self) -> None:
+        self.assertIn(("gemini-4-neon", "4 Neon"), AVAILABLE_MODELS)
+        self.assertTrue(uses_interactions_api("gemini-4-neon"))
+        self.assertFalse(uses_interactions_api("gemini-3.5-flash-lite"))
+
+        calls: list[dict] = []
+
+        class _Step:
+            def __init__(self, stype, *, sid="", name="", arguments=None, content=None, text=None):
+                self.type = stype
+                self.id = sid
+                self.name = name
+                self.arguments = arguments
+                self.content = content or []
+                self.text = text
+
+        class _TextBlk:
+            def __init__(self, text):
+                self.type = "text"
+                self.text = text
+
+        class _Interaction:
+            def __init__(self, iid, steps, output_text=None):
+                self.id = iid
+                self.steps = steps
+                self.output_text = output_text
+
+        fake_responses = [
+            # Turn 1 round 1: function_call to list_files
+            _Interaction(
+                "int-1a",
+                [_Step("function_call", sid="call-1", name="list_files", arguments={"path": "."})],
+            ),
+            # Turn 1 round 2: final text output
+            _Interaction(
+                "int-1b",
+                [_Step("model_output", content=[_TextBlk("Workspace scanned via Neon.")])],
+                output_text="Workspace scanned via Neon.",
+            ),
+            # Turn 2: multimodal follow-up chaining previous_interaction_id="int-1b"
+            _Interaction(
+                "int-2",
+                [_Step("model_output", content=[_TextBlk("Audio & photo analyzed.")])],
+                output_text="Audio & photo analyzed.",
+            ),
+        ]
+
+        class _FakeClient:
+            class _Interactions:
+                @staticmethod
+                def create(**kwargs):
+                    calls.append(kwargs)
+                    return fake_responses.pop(0)
+
+            interactions = _Interactions()
+
+        with mock.patch.object(self.sess, "_create_genai_client", return_value=_FakeClient()):
+            with tempfile.TemporaryDirectory() as ws:
+                r1 = self.sess.send_turn(
+                    api_key="dummy-neon-key",
+                    model="gemini-4-neon",
+                    workspace=ws,
+                    user_parts=self.sess.build_user_parts(prompt_text="Inspect workspace"),
+                )
+                self.assertEqual(r1.text, "Workspace scanned via Neon.")
+                self.assertTrue(any("list_files" in tl for tl in r1.tool_logs))
+                self.assertEqual(self.sess.last_interaction_id, "int-1b")
+                self.assertNotIn("previous_interaction_id", calls[0])
+                self.assertEqual(calls[1].get("previous_interaction_id"), "int-1a")
+                self.assertEqual(calls[1]["input"][0]["type"], "function_result")
+                self.assertEqual(calls[1]["input"][0]["call_id"], "call-1")
+
+                r2 = self.sess.send_turn(
+                    api_key="dummy-neon-key",
+                    model="gemini-4-neon",
+                    workspace=ws,
+                    user_parts=self.sess.build_user_parts(
+                        prompt_text="Check photo and voice",
+                        images_jpeg=[b"\xff\xd8\xff\xd9"],
+                        audio_wav=b"RIFF0000WAVE",
+                    ),
+                )
+                self.assertEqual(r2.text, "Audio & photo analyzed.")
+                self.assertEqual(calls[2].get("previous_interaction_id"), "int-1b")
+                types_sent = [item["type"] for item in calls[2]["input"]]
+                self.assertEqual(types_sent, ["text", "image", "audio"])
+                self.assertEqual(self.sess.last_interaction_id, "int-2")
+
+                self.sess.clear()
+                self.assertIsNone(self.sess.last_interaction_id)
 
 
 @unittest.skipUnless(shutil.which("phoc"), "phoc required for Wayland GTK4 integration test")

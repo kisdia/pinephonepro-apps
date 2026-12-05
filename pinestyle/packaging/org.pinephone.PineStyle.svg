@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#3b2667"/>
+      <stop offset="100%" stop-color="#bc35a6"/>
+    </linearGradient>
+    <linearGradient id="tile1" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#38ef7d"/>
+      <stop offset="100%" stop-color="#11998e"/>
+    </linearGradient>
+    <linearGradient id="tile2" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#4facfe"/>
+      <stop offset="100%" stop-color="#00f2fe"/>
+    </linearGradient>
+    <linearGradient id="tile3" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#f9d423"/>
+      <stop offset="100%" stop-color="#ff4e50"/>
+    </linearGradient>
+  </defs>
+  <rect x="6" y="6" width="116" height="116" rx="28" fill="url(#bg)"/>
+  <rect x="24" y="24" width="34" height="34" rx="9" fill="url(#tile1)"/>
+  <rect x="70" y="24" width="34" height="34" rx="9" fill="url(#tile2)"/>
+  <rect x="24" y="70" width="34" height="34" rx="9" fill="url(#tile3)"/>
+  <rect x="70" y="70" width="34" height="34" rx="17" fill="#ffffff" fill-opacity="0.92"/>
+  <path d="M87 77 L89.2 84.8 L97 87 L89.2 89.2 L87 97 L84.8 89.2 L77 87 L84.8 84.8 Z" fill="#bc35a6"/>
+</svg>

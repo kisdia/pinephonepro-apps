@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=PineStyle
+Comment=Rearrange Phosh Home Favorites, Change App Icons & Customize Styling
+Exec=/home/mobian/.local/bin/pinestyle
+Icon=org.pinephone.PineStyle
+Terminal=false
+Categories=Settings;DesktopSettings;GTK;
+Keywords=Favorites;Icons;Theme;Wallpaper;Phosh;Customize;Style;
+StartupNotify=true
+StartupWMClass=org.pinephone.PineStyle
+X-Purism-FormFactor=Workstation;Mobile;

@@ -156,6 +156,12 @@ Native GTK4 + Libadwaita AI Phone Call Screening & Autonomous Outbound Call Agen
 - **Background Knowledge & Priority Screening**: answers incoming calls instead of voicemail after a configurable ring delay, stores user background knowledge & callback hours, enforces editable intention rules (e.g., DHL/parcel deliveries -> High Priority, Hospital/GP -> Critical, Estate Agents -> Polite Decline & End), generates text summaries + full transcripts, and triggers urgent Phosh notifications
 - **Persistent Outbound Call Missions**: dials goal-driven tasks (book restaurant/hairdresser, find out why a parcel is held, book hospital appointments, navigate customer support menus, request callbacks), presses IVR DTMF tones (`SendDtmf`), waits patiently on silent or music hold, automatically schedules retries on no-answer/voicemail, supports optional `pinecall-daemon.service`, mid-call whispers, one-tap human **Take Over Call**, and an interactive dry-run simulator
 
+### 22. PineStyle (`org.pinephone.PineStyle`)
+Fast native GTK4 + Libadwaita home-screen organizer, app icon customizer, and Phosh styling app:
+- **Home-Screen Favorites Organizer**: re-arranges `sm.puri.phosh favorites` live with drag-and-drop, touch Move Up/Down/Top/Remove controls, A–Z sort, Undo history, `+ Add App` picker, and a live 4-column Phosh home grid preview
+- **Per-App Icon Customizer & SVG Icon Studio**: swaps any system or user app's icon safely via `~/.local/share/applications/` overrides (with one-tap Reset to Original) using custom `.svg`/`.png`/`.jpg`/`.webp` images, an instant **Custom SVG Icon Studio** (20 glyphs × 8 gradient palettes × 3 shapes), or installed system/theme icon names
+- **Wallpaper & Shell Styling**: one-tap wallpaper switcher synced to both home and lockscreen, Light/Dark color-scheme toggle, icon theme switcher, and text scaling factor control
+
 ## Documentation, Proposals & Kernel Patches
 
 - **Changelog**: [`CHANGELOG.md`](CHANGELOG.md) — detailed log of recent app, game, UI, and shell additions.

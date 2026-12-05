@@ -12,6 +12,54 @@ pub const GRID_SIZE: usize = 12;
 pub const TILE_METERS: f64 = 20.0;
 pub const ENGAGEMENT_HALF_M: f64 = (GRID_SIZE as f64 * TILE_METERS) * 0.5; // 120.0 m
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CoverSource {
+    #[default]
+    Procedural,
+    OsmBuildings,
+}
+
+impl CoverSource {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Procedural => "GRID COVER",
+            Self::OsmBuildings => "OSM COVER",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum CombatFxKind {
+    Tracer {
+        from: (f64, f64),
+        to: (f64, f64),
+        hit: bool,
+        is_enemy: bool,
+    },
+    Blast {
+        gx: usize,
+        gy: usize,
+    },
+    Heal {
+        gx: usize,
+        gy: usize,
+    },
+    FloatingText {
+        gx: usize,
+        gy: usize,
+        text: String,
+        is_good: bool,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct CombatFxEvent {
+    pub kind: CombatFxKind,
+    pub age_ms: u32,
+    pub max_ms: u32,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MissionKind {
@@ -121,6 +169,10 @@ pub struct TacticalMission {
     pub outcome_recorded: bool,
     pub rng_state: u64,
     pub last_log: String,
+    #[serde(default)]
+    pub cover_source: CoverSource,
+    #[serde(skip)]
+    pub pending_fx: Vec<CombatFxEvent>,
 }
 
 impl Default for TacticalMission {
@@ -249,7 +301,9 @@ impl TacticalMission {
                 0 => (5usize, 9usize),
                 1 => (6usize, 9usize),
                 2 => (4usize, 10usize),
-                _ => (7usize, 10usize),
+                3 => (7usize, 10usize),
+                4 => (5usize, 10usize),
+                _ => (6usize, 10usize),
             };
             let (_, _, dmg, rng_t) = op.class.base_stats();
             ops.push(FieldUnit {
@@ -371,9 +425,73 @@ impl TacticalMission {
             outcome_recorded: false,
             rng_state: rng,
             last_log,
+            cover_source: CoverSource::Procedural,
+            pending_fx: Vec::new(),
         };
         mission.refresh_squad_ap();
         mission
+    }
+
+    pub fn take_pending_fx(&mut self) -> Vec<CombatFxEvent> {
+        std::mem::take(&mut self.pending_fx)
+    }
+
+    fn push_fx(&mut self, kind: CombatFxKind, max_ms: u32) {
+        self.pending_fx.push(CombatFxEvent {
+            kind,
+            age_ms: 0,
+            max_ms,
+        });
+    }
+
+    pub fn apply_osm_cover(&mut self, mut osm_cover: [[CoverKind; GRID_SIZE]; GRID_SIZE]) -> bool {
+        if self.turn > 1 || self.outcome != MissionOutcome::Active {
+            return false;
+        }
+        osm_cover[self.objective_pos.1][self.objective_pos.0] = CoverKind::None;
+        for u in self.operatives.iter().chain(self.enemies.iter()) {
+            if u.alive && u.x < GRID_SIZE && u.y < GRID_SIZE {
+                osm_cover[u.y][u.x] = CoverKind::None;
+            }
+        }
+        self.cover = osm_cover;
+        self.cover_source = CoverSource::OsmBuildings;
+        true
+    }
+
+    pub fn reachable_tiles_for_selected(&self) -> Vec<(usize, usize)> {
+        let mut out = Vec::new();
+        if self.outcome != MissionOutcome::Active {
+            return out;
+        }
+        let Some(op) = self.operatives.get(self.selected_op) else {
+            return out;
+        };
+        if !op.alive || op.ap == 0 {
+            return out;
+        }
+        for gy in 0..GRID_SIZE {
+            for gx in 0..GRID_SIZE {
+                let d = (op.x as i32 - gx as i32).abs() + (op.y as i32 - gy as i32).abs();
+                if d > 0 && d <= op.mobility && self.cover[gy][gx] != CoverKind::Full && !self.tile_occupied(gx, gy) {
+                    out.push((gx, gy));
+                }
+            }
+        }
+        out
+    }
+
+    pub fn commander_threat_enemies(&self) -> Vec<usize> {
+        self.enemies
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.alive && self.commander_distance_to_tile(e.x, e.y) <= 100.0)
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    pub fn is_flanked(&self, tx: usize, ty: usize) -> bool {
+        self.best_adjacent_cover_penalty(tx, ty) == 0
     }
 
     pub fn tile_center_meters(gx: usize, gy: usize) -> (f64, f64) {
@@ -518,7 +636,16 @@ impl TacticalMission {
             0
         };
         let cov_pen = self.best_adjacent_cover_penalty(tx, ty);
-        (attacker.aim - range_pen - cov_pen).clamp(12, 95)
+        let perk_bonus = if attacker.id.starts_with("op_") {
+            match attacker.class {
+                OperativeClass::Sniper => 10,
+                OperativeClass::Ranger if cov_pen == 0 => 10,
+                _ => 0,
+            }
+        } else {
+            0
+        };
+        (attacker.aim + perk_bonus - range_pen - cov_pen).clamp(12, 95)
     }
 
     fn best_adjacent_cover_penalty(&self, x: usize, y: usize) -> i32 {
@@ -555,13 +682,41 @@ impl TacticalMission {
             return "Target already down.".to_string();
         }
         let pct = self.compute_hit_chance(op, en.x, en.y);
-        let dmg = op.weapon_dmg;
+        let mut dmg = op.weapon_dmg;
+        let op_x = op.x;
+        let op_y = op.y;
+        let op_class = op.class;
+        let ex = en.x;
+        let ey = en.y;
         let op_name = op.name.clone();
         let en_name = en.name.clone();
         self.operatives[self.selected_op].ap = 0; // firing ends operative's turn
 
         let roll = (next_rand(&mut self.rng_state) % 100) as i32;
-        if roll < pct {
+        let hit = roll < pct;
+        let is_crit = hit && op_class == OperativeClass::Sniper && roll < 18;
+        if is_crit {
+            dmg += 2;
+        }
+        self.push_fx(
+            CombatFxKind::Tracer {
+                from: (op_x as f64 + 0.5, op_y as f64 + 0.5),
+                to: (ex as f64 + 0.5, ey as f64 + 0.5),
+                hit,
+                is_enemy: false,
+            },
+            360,
+        );
+        if hit {
+            self.push_fx(
+                CombatFxKind::FloatingText {
+                    gx: ex,
+                    gy: ey,
+                    text: if is_crit { format!("CRIT -{dmg}") } else { format!("-{dmg}") },
+                    is_good: true,
+                },
+                750,
+            );
             self.enemies[enemy_idx].hp -= dmg;
             if self.enemies[enemy_idx].hp <= 0 {
                 self.enemies[enemy_idx].hp = 0;
@@ -581,9 +736,22 @@ impl TacticalMission {
                     self.outcome = MissionOutcome::Victory;
                 }
             } else {
-                self.last_log = format!("{op_name} hit {en_name} for {dmg} DMG ({pct}% hit)!");
+                self.last_log = if is_crit {
+                    format!("{op_name} CRIT {en_name} for {dmg} DMG!")
+                } else {
+                    format!("{op_name} hit {en_name} for {dmg} DMG ({pct}% hit)!")
+                };
             }
         } else {
+            self.push_fx(
+                CombatFxKind::FloatingText {
+                    gx: ex,
+                    gy: ey,
+                    text: "MISS".to_string(),
+                    is_good: false,
+                },
+                650,
+            );
             self.last_log = format!("{op_name} missed {en_name} ({pct}% chance).");
         }
         self.last_log.clone()
@@ -610,8 +778,14 @@ impl TacticalMission {
             return self.last_log.clone();
         }
 
+        let blast_dmg = if op.class == OperativeClass::Demolitions {
+            7
+        } else {
+            5
+        };
         self.explosives_left -= 1;
         self.operatives[self.selected_op].ap = 0;
+        self.push_fx(CombatFxKind::Blast { gx: tx, gy: ty }, 520);
 
         // Destroy cover in 3x3 blast
         for dy in -1isize..=1 {
@@ -630,7 +804,7 @@ impl TacticalMission {
                 && (en.x as i32 - tx as i32).abs() <= 1
                 && (en.y as i32 - ty as i32).abs() <= 1
             {
-                en.hp -= 5;
+                en.hp -= blast_dmg;
                 if en.hp <= 0 {
                     en.hp = 0;
                     en.alive = false;
@@ -638,6 +812,15 @@ impl TacticalMission {
                 hits += 1;
             }
         }
+        self.push_fx(
+            CombatFxKind::FloatingText {
+                gx: tx,
+                gy: ty,
+                text: format!("BOOM -{blast_dmg}"),
+                is_good: true,
+            },
+            750,
+        );
 
         let sabotaged = self.kind == MissionKind::Sabotage
             && (self.objective_pos.0 as i32 - tx as i32).abs() <= 1
@@ -745,10 +928,26 @@ impl TacticalMission {
         if op.hp >= op.max_hp {
             return format!("{} is already at full HP.", op.name);
         }
+        let heal_amt = if op.class == OperativeClass::Medic { 6 } else { 4 };
+        let hx = op.x;
+        let hy = op.y;
         self.medkits_left -= 1;
         op.ap -= 1;
-        op.hp = (op.hp + 4).min(op.max_hp);
-        self.last_log = format!("Healed {} to {}/{} HP.", op.name, op.hp, op.max_hp);
+        op.hp = (op.hp + heal_amt).min(op.max_hp);
+        let op_name = op.name.clone();
+        let op_hp = op.hp;
+        let op_max = op.max_hp;
+        self.push_fx(CombatFxKind::Heal { gx: hx, gy: hy }, 550);
+        self.push_fx(
+            CombatFxKind::FloatingText {
+                gx: hx,
+                gy: hy,
+                text: format!("+{heal_amt} HP"),
+                is_good: true,
+            },
+            700,
+        );
+        self.last_log = format!("Healed {op_name} to {op_hp}/{op_max} HP.");
         self.last_log.clone()
     }
 
@@ -872,7 +1071,28 @@ impl TacticalMission {
                     let hit_pct = self.compute_hit_chance(&self.enemies[ei], ox, oy);
                     let roll = (next_rand(&mut self.rng_state) % 100) as i32;
                     let dmg = self.enemies[ei].weapon_dmg;
-                    if roll < hit_pct {
+                    let ex = self.enemies[ei].x;
+                    let ey = self.enemies[ei].y;
+                    let hit = roll < hit_pct;
+                    self.push_fx(
+                        CombatFxKind::Tracer {
+                            from: (ex as f64 + 0.5, ey as f64 + 0.5),
+                            to: (ox as f64 + 0.5, oy as f64 + 0.5),
+                            hit,
+                            is_enemy: true,
+                        },
+                        360,
+                    );
+                    if hit {
+                        self.push_fx(
+                            CombatFxKind::FloatingText {
+                                gx: ox,
+                                gy: oy,
+                                text: format!("-{dmg}"),
+                                is_good: false,
+                            },
+                            700,
+                        );
                         self.operatives[op_idx].hp -= dmg;
                         if self.operatives[op_idx].hp <= 0 {
                             self.operatives[op_idx].hp = 0;
@@ -955,10 +1175,18 @@ impl TacticalMission {
                 cell.resources.intel += self.loot_intel;
                 cell.resources.regional_spec += self.loot_regional_spec;
                 cell.heal_roster_at_base();
-                format!(
+                let story_note = self
+                    .directive_id
+                    .as_deref()
+                    .and_then(|did| cell.advance_story_if_applicable(did));
+                let mut msg = format!(
                     "Mission Complete! +{} Salvage, +{} Alloys, +{} Tech, +{} Intel",
                     self.loot_salvage, self.loot_alloys, self.loot_tech, self.loot_intel
-                )
+                );
+                if let Some(sn) = story_note {
+                    msg = format!("{msg} · {sn}");
+                }
+                msg
             }
             MissionOutcome::CommanderHitFailed => {
                 cell.missions_failed += 1;
@@ -1081,5 +1309,47 @@ mod tests {
         let restored: CellState = serde_json::from_str(&json).expect("deserialize");
         assert!(restored.active_mission.is_some());
         assert_eq!(restored.active_mission.unwrap().codename, dir.codename);
+    }
+
+    #[test]
+    fn v02_class_perks_fx_and_story_campaign_progression_work() {
+        let hb = GeoPoint {
+            lat: 51.5074,
+            lon: -0.1278,
+        };
+        let pool = crate::state::generate_initial_recruit_pool(hb, 1);
+        let recruits = pool.into_iter().take(4).collect();
+        let now = 1_760_000_000;
+        let mut cell = CellState::create_new_cell("StoryCell".to_string(), hb, recruits, now);
+        assert_eq!(cell.story_act, 1);
+        assert!(cell.directives[0].is_story);
+        assert_eq!(cell.directives[0].story_act, 1);
+
+        // Act 1 -> Act 2 -> Act 3 unlocks max_team_size == 5
+        for expected_act in 1..=3u8 {
+            let story_dir = cell.directives.iter().find(|d| d.is_story && d.story_act == expected_act).unwrap().clone();
+            let ids: Vec<String> = cell.operatives.iter().map(|o| o.id.clone()).collect();
+            let mut m = TacticalMission::from_directive(&story_dir, &ids, &cell);
+            m.outcome = MissionOutcome::Victory;
+            let _ = m.apply_mission_outcome(&mut cell);
+        }
+        assert_eq!(cell.story_act, 4);
+        assert_eq!(cell.max_team_size, 5, "Act 3 clear must upgrade max team size to 5");
+
+        // Demolitions blast deals 7 DMG and emits Blast + FloatingText FX
+        cell.inventory.explosives = 1;
+        cell.inventory.medkits = 1;
+        let mut t = TacticalMission::new(MissionKind::GatherIntel, &cell);
+        t.operatives[0].class = OperativeClass::Demolitions;
+        t.operatives[0].x = 4;
+        t.operatives[0].y = 4;
+        t.enemies[0].x = 5;
+        t.enemies[0].y = 4;
+        t.enemies[0].hp = 7;
+        t.throw_explosive(5, 4);
+        assert!(!t.enemies[0].alive, "Demolitions Heavy Ordnance should deal 7 blast DMG");
+        let fx = t.take_pending_fx();
+        assert!(fx.len() >= 2);
+        assert!(!t.reachable_tiles_for_selected().is_empty() || t.operatives[0].ap == 0);
     }
 }

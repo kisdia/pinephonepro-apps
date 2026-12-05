@@ -1,8 +1,8 @@
 # PinePoint — Location-Based X-COM Resistance Game Design Notes
 
-**Version**: 0.1 Alpha  
+**Version**: 0.2 Alpha  
 **Platform**: PinePhone Pro (Mobian / Debian / Phosh Wayland, ARM64 RK3399S)  
-**Engine Stack**: Native Rust + GTK4 + Libadwaita + Cairo 2D Canvas + Cached OpenStreetMap Tiles + ModemManager / GeoClue2 GPS
+**Engine Stack**: Native Rust + GTK4 + Libadwaita + Cairo 2D Canvas + Cached OpenStreetMap Tiles + Overpass API Building Cover + ModemManager / GeoClue2 GPS
 
 ---
 
@@ -48,7 +48,16 @@ Unlike arcade AR games where a distant avatar taps targets safely from a couch, 
   - High-luminance road networks are re-mapped to crisp **tactical cyan/teal contour lines**.
   - Building footprints and urban structures are darkened into **deep midnight slate** with amber structural highlights.
   - A sharp **12×12 tactical grid (20 m per cell)**, cyan **Command Radio Radius**, and crimson **Engagement Perimeter** are composited cleanly above the stylized street truth.
-- **Tactical Cover Extraction**: Building/foliage luminance edges on the underlying OSM tile inform procedural **Half Cover** (`◐`) and **Full Cover** (`█`) nodes aligned with the real city blocks (with an Overpass API building-polygon vector upgrade planned in Phase 2).
+- **Tactical Cover Extraction**: Real-world **OpenStreetMap Overpass API** (`way["building"]`, `way["barrier"]`, cached locally per sector in `~/.cache/pinepoint/cover/`) aligns **Full Cover** (`█`) and **Half Cover** (`◐`) with actual neighborhood structures, falling back seamlessly to deterministic procedural cover when offline (`GRID COVER` vs `OSM COVER` badge).
+
+---
+
+## 3A. v0.2 Alpha Gameplay & Visual Additions
+- **5-Act Pine Point Central Command Story Campaign**: Progressive priority story directives (*Blackout Relay* → *Ghost Frequency* → *Iron Curtain* → *Cleaner Protocol* → *Signal Horizon*) complete with encrypted radio transmissions. Clearing **Act 3 (`Iron Curtain`)** permanently upgrades max deployment capacity from `4` to `5` operatives.
+- **Operative Rank Titles & Active Class Perks**: Operatives advance through *Rookie*, *Veteran*, *Specialist*, *Captain*, and *Ghost* ranks and wield class passives (*Ranger* Shadow Step `+1 Mobility, +10% Flank`; *Sniper* Deadeye `+10% Aim & Crit`; *Demolitions* Heavy Ordnance `7 Blast DMG`; *Medic* Field Triage `+6 HP` Medkits).
+- **Strategic Sector Radar & Tactical Canvas Overlays**:
+  - `10 km` Sector Radar on the Directives board plots Home Base, Outposts, weekly ops, active Story Directive, and live GPS crosshair.
+  - Tactical map renders reachable blue movement tiles, unit class badges + HP bars, Overwatch halos, live enemy hit-% / `FLK` badges, crimson Commander sightline warnings within `100 m`, and event-driven 33 ms combat VFX (tracers, blast shockwaves, heal pulses, floating damage numbers) with zero idle CPU draw.
 
 ---
 

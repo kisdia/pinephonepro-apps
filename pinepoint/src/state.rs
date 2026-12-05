@@ -50,6 +50,15 @@ impl OperativeClass {
             Self::Medic => (7, 70, 3, 4),
         }
     }
+
+    pub fn perk_short(self) -> &'static str {
+        match self {
+            Self::Ranger => "Shadow Step (+1 Mob, +10% Flank)",
+            Self::Sniper => "Deadeye (+10% Aim & Crit)",
+            Self::Demolitions => "Heavy Ordnance (+2 Blast DMG)",
+            Self::Medic => "Field Triage (+2 Medkit Heal)",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -64,6 +73,18 @@ pub struct Operative {
     pub mobility: i32,
     pub xp: u32,
     pub rank: u8,
+}
+
+impl Operative {
+    pub fn rank_title(&self) -> &'static str {
+        match self.rank {
+            0..=1 => "Rookie",
+            2 => "Veteran",
+            3 => "Specialist",
+            4 => "Captain",
+            _ => "Ghost",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -136,6 +157,7 @@ impl DirectiveStatus {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct PinePointDirective {
     pub id: String,
     pub codename: String,
@@ -148,6 +170,34 @@ pub struct PinePointDirective {
     pub deadline_epoch: u64,
     pub rewards: MissionRewards,
     pub status: DirectiveStatus,
+    pub is_story: bool,
+    pub story_act: u8,
+    pub transmission: String,
+}
+
+impl Default for PinePointDirective {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            codename: String::new(),
+            kind: MissionKind::Sabotage,
+            brief: String::new(),
+            anchor_name: String::new(),
+            start_gps: GeoPoint::default(),
+            distance_from_anchor_km: 0.0,
+            is_long_range: false,
+            deadline_epoch: 0,
+            rewards: MissionRewards::default(),
+            status: DirectiveStatus::Available,
+            is_story: false,
+            story_act: 0,
+            transmission: String::new(),
+        }
+    }
+}
+
+fn default_story_act() -> u8 {
+    1
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -171,6 +221,8 @@ pub struct CellState {
     pub missions_failed: u32,
     pub missions_escaped: u32,
     pub next_op_seq: u32,
+    #[serde(default = "default_story_act")]
+    pub story_act: u8,
 }
 
 impl Default for CellState {
@@ -207,6 +259,7 @@ impl Default for CellState {
             missions_failed: 0,
             missions_escaped: 0,
             next_op_seq: 5,
+            story_act: 1,
         }
     }
 }
@@ -255,6 +308,10 @@ pub fn make_operative(
     bonus_mob: i32,
 ) -> Operative {
     let (max_hp, aim, _, _) = class.base_stats();
+    if bonus_mob >= 0 {
+        // Keep base mobility 3; Rangers gain +1 Shadow Step passive bonus
+    }
+    let mob_bonus_cls = if class == OperativeClass::Ranger { 1 } else { 0 };
     Operative {
         id: format!("op_{seq}"),
         name: name.to_string(),
@@ -263,7 +320,7 @@ pub fn make_operative(
         hp: max_hp,
         max_hp,
         aim: (aim + bonus_aim).clamp(55, 95),
-        mobility: 3 + bonus_mob.clamp(0, 2),
+        mobility: 3 + bonus_mob.clamp(0, 2) + mob_bonus_cls,
         xp: 0,
         rank: 1,
     }
@@ -363,6 +420,9 @@ impl CellState {
         let week = now_epoch / WEEK_SECS;
         let next_refresh = (week + 1) * WEEK_SECS;
         if self.directives_week == week && !self.directives.is_empty() {
+            if self.ensure_story_directive(now_epoch) {
+                changed = true;
+            }
             return changed;
         }
 
@@ -447,12 +507,124 @@ impl CellState {
                 deadline_epoch,
                 rewards,
                 status: DirectiveStatus::Available,
+                is_story: false,
+                story_act: 0,
+                transmission: String::new(),
             });
         }
         self.directives = generated;
         self.directives_week = week;
         self.weekly_refresh_epoch = next_refresh;
+        self.ensure_story_directive(now_epoch);
         true
+    }
+
+    /// Inject the current 5-Act Pine Point Central Command Story Directive if missing.
+    pub fn ensure_story_directive(&mut self, now_epoch: u64) -> bool {
+        if self.story_act == 0 {
+            self.story_act = 1;
+        }
+        if self.story_act > 5 {
+            return false;
+        }
+        let Some(hb) = self.home_base else {
+            return false;
+        };
+        let has_active_story = self
+            .directives
+            .iter()
+            .any(|d| d.is_story && d.story_act == self.story_act && d.status == DirectiveStatus::Available);
+        if has_active_story {
+            return false;
+        }
+
+        let (codename, kind, dist_km, transmission) = match self.story_act {
+            1 => (
+                "BLACKOUT RELAY",
+                MissionKind::GatherIntel,
+                1.2,
+                "\"Commander — Pine Point cipher key locked. Breach their relay node to map local alien transponders.\"",
+            ),
+            2 => (
+                "GHOST FREQUENCY",
+                MissionKind::ExtractVip,
+                2.4,
+                "\"A Pine Point signal cryptographer escaped custody nearby. Extract them alive to the sector edge.\"",
+            ),
+            3 => (
+                "IRON CURTAIN",
+                MissionKind::Sabotage,
+                3.8,
+                "\"Destroy the orbital jammer pylon. Clearing Act 3 unlocks 5-operative strike teams.\"",
+            ),
+            4 => (
+                "CLEANER PROTOCOL",
+                MissionKind::EliminateAgent,
+                5.2,
+                "\"Alien Field Officer traced Pine Point burst traffic to your sector. Eliminate the hunter.\"",
+            ),
+            _ => (
+                "SIGNAL HORIZON",
+                MissionKind::SpreadPropaganda,
+                6.5,
+                "\"Campaign Finale: broadcast the decrypted Pine Point uprising beacon across the district.\"",
+            ),
+        };
+        let angle = (f64::from(self.story_act) * 68.0).to_radians();
+        let dist_m = dist_km * 1000.0;
+        let start_gps = offset_point(hb, dist_m * angle.cos(), dist_m * angle.sin());
+        let act = self.story_act;
+        let bonus = u32::from(act) * 4;
+        let dir = PinePointDirective {
+            id: format!("story_act_{act}_{now_epoch}"),
+            codename: format!("ACT {act}: {codename}"),
+            kind,
+            brief: format!(
+                "Pine Point Priority Story Directive ({dist_km:.1} km from HQ). {}",
+                kind.instruction()
+            ),
+            anchor_name: format!("{} HQ", self.cell_name),
+            start_gps,
+            distance_from_anchor_km: dist_km,
+            is_long_range: dist_km >= 5.0,
+            deadline_epoch: now_epoch + (WEEK_SECS * 2),
+            rewards: MissionRewards {
+                salvage: 14 + bonus,
+                alloys: 4 + u32::from(act),
+                electronics: 4 + u32::from(act),
+                intel: 12 + bonus,
+                regional_spec: 2,
+            },
+            status: DirectiveStatus::Available,
+            is_story: true,
+            story_act: act,
+            transmission: transmission.to_string(),
+        };
+        self.directives.insert(0, dir);
+        true
+    }
+
+    pub fn advance_story_if_applicable(&mut self, directive_id: &str) -> Option<String> {
+        let matched_act = self
+            .directives
+            .iter()
+            .find(|d| d.id == directive_id && d.is_story)
+            .map(|d| d.story_act)?;
+        if matched_act != self.story_act {
+            return None;
+        }
+        self.story_act = (self.story_act + 1).min(6);
+        let note = if matched_act == 3 {
+            self.max_team_size = self.max_team_size.max(5);
+            "PINE POINT ACT 3 CLEARED! Squad capacity upgraded to 5 operatives!"
+        } else if matched_act >= 5 {
+            "PINE POINT CAMPAIGN COMPLETE! Sector beacon online!"
+        } else {
+            "Pine Point Story Act cleared — next encrypted act unlocked!"
+        };
+        let now = now_unix_secs();
+        self.ensure_story_directive(now);
+        Some(note.to_string())
     }
 
     /// Check if player is physically at a directive's start location (`<= 120m`) and before its deadline.
@@ -672,7 +844,8 @@ mod tests {
         assert!(cell.initialized);
         assert_eq!(cell.operatives.len(), 4);
         assert_eq!(cell.max_team_size, 4);
-        assert_eq!(cell.directives.len(), 5);
+        assert_eq!(cell.directives.len(), 6);
+        assert!(cell.directives[0].is_story);
 
         // Outpost too close (< 500m) must fail
         cell.current_gps = offset_point(hb, 150.0, 0.0);
@@ -683,11 +856,11 @@ mod tests {
         assert!(cell.establish_outpost("NorthRelay", now).is_ok());
         assert_eq!(cell.outposts.len(), 1);
 
-        // Normal directives <= 10km; long-range > 10km
+        // Weekly normal directives <= 10km; long-range > 10km (plus Story Act)
         let normal_ok = cell
             .directives
             .iter()
-            .filter(|d| !d.is_long_range && d.distance_from_anchor_km <= 10.0)
+            .filter(|d| !d.is_story && !d.is_long_range && d.distance_from_anchor_km <= 10.0)
             .count();
         let long_ok = cell
             .directives

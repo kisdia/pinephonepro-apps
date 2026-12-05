@@ -12,9 +12,12 @@ use std::time::Duration;
 
 use crate::geo::{
     bearing_cardinal, detect_region, format_countdown, format_distance, haversine_meters,
-    offset_point, poll_gps_snapshot, start_gps_watcher, GeoPoint, GpsSnapshot,
+    local_offset_meters, offset_point, poll_gps_snapshot, start_gps_watcher, GeoPoint,
+    GpsSnapshot,
 };
-use crate::osm::{fetch_tile_async, load_stylized_tile_surface, tile_cache_path};
+use crate::osm::{
+    fetch_sector_cover_async, fetch_tile_async, load_stylized_tile_surface, tile_cache_path,
+};
 use crate::state::{
     delete_save, generate_initial_recruit_pool, load_existing_cell, now_unix_secs, save_state,
     CellState, DirectiveStatus, Operative, PinePointDirective, INITIAL_TEAM_SIZE,
@@ -24,8 +27,12 @@ use crate::sync::{
     apply_sync_outcome, connect_sync_peer, host_sync_once, SyncPayload, DEFAULT_SYNC_PORT,
 };
 use crate::tactical::{
-    CoverKind, MissionOutcome, TacticalMission, ENGAGEMENT_HALF_M, GRID_SIZE,
+    CombatFxEvent, CombatFxKind, CoverKind, CoverSource, MissionOutcome, TacticalMission,
+    ENGAGEMENT_HALF_M, GRID_SIZE,
 };
+
+type OsmCoverSlot = Mutex<Option<(GeoPoint, [[CoverKind; GRID_SIZE]; GRID_SIZE])>>;
+static PENDING_OSM_COVER: OsmCoverSlot = Mutex::new(None);
 
 thread_local! {
     static TILE_CANVAS_CB: RefCell<Option<gtk4::DrawingArea>> = const { RefCell::new(None) };
@@ -42,7 +49,7 @@ fn schedule_canvas_redraw() {
 }
 
 pub const APP_ID: &str = "org.pinephone.PinePoint";
-pub const GAME_VERSION: &str = "0.1 Alpha";
+pub const GAME_VERSION: &str = "0.2 Alpha";
 const STYLE_CSS: &str = include_str!("../style.css");
 const OSM_ZOOM: u32 = 17;
 
@@ -72,6 +79,7 @@ struct PinePointInner {
     // Directives list (Mission subpage 1)
     dir_gps_lbl: gtk4::Label,
     dir_refresh_lbl: gtk4::Label,
+    radar_canvas: gtk4::DrawingArea,
     directives_box: gtk4::Box,
 
     // Squad staging (Mission subpage 2)
@@ -114,6 +122,9 @@ struct PinePointInner {
     cell: Option<CellState>,
     tile_surfaces: HashMap<(u32, u32, u32), Option<cairo::ImageSurface>>,
     inflight_tiles: Arc<Mutex<HashSet<(u32, u32, u32)>>>,
+    inflight_cover: Arc<Mutex<HashSet<String>>>,
+    active_fx: Vec<CombatFxEvent>,
+    fx_timer_active: bool,
     gps_shared: Arc<Mutex<GpsSnapshot>>,
     gps_stop: Arc<AtomicBool>,
     gps_status: String,
@@ -352,6 +363,12 @@ impl PinePointState {
         dir_refresh_lbl.add_css_class("tc-log");
         dir_top_card.append(&dir_refresh_lbl);
         dir_outer.append(&dir_top_card);
+
+        let radar_canvas = gtk4::DrawingArea::new();
+        radar_canvas.set_content_height(132);
+        radar_canvas.set_hexpand(true);
+        radar_canvas.add_css_class("tc-canvas");
+        dir_outer.append(&radar_canvas);
 
         let directives_box = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
         dir_outer.append(&directives_box);
@@ -705,6 +722,7 @@ impl PinePointState {
                 recruit_seed: now_unix_secs(),
                 dir_gps_lbl,
                 dir_refresh_lbl,
+                radar_canvas,
                 directives_box,
                 stage_title_lbl,
                 stage_brief_lbl,
@@ -735,6 +753,9 @@ impl PinePointState {
                 cell: loaded_cell,
                 tile_surfaces: HashMap::new(),
                 inflight_tiles: Arc::new(Mutex::new(HashSet::new())),
+                inflight_cover: Arc::new(Mutex::new(HashSet::new())),
+                active_fx: Vec::new(),
+                fx_timer_active: false,
                 gps_shared: Arc::new(Mutex::new(GpsSnapshot::default())),
                 gps_stop: Arc::new(AtomicBool::new(false)),
                 gps_status: "GNSS Searching…".to_string(),
@@ -862,6 +883,11 @@ impl PinePointState {
         });
 
         // Cairo tactical map + tap
+        let s_radar = self.clone();
+        self.inner.borrow().radar_canvas.set_draw_func(move |_, cr, w, h| {
+            s_radar.draw_sector_radar(cr, f64::from(w), f64::from(h));
+        });
+
         let s_draw = self.clone();
         canvas.set_draw_func(move |_da, cr, width, height| {
             s_draw.draw_tactical_map(cr, f64::from(width), f64::from(height));
@@ -1544,11 +1570,13 @@ impl PinePointState {
     }
 
     fn after_mission_action(&self) {
-        let summary = {
+        let (summary, added_fx) = {
             let mut inner = self.inner.borrow_mut();
-            if let Some(ref mut cell) = inner.cell {
+            let mut fx_out = Vec::new();
+            let summary = if let Some(ref mut cell) = inner.cell {
                 cell.refresh_weekly_directives(now_unix_secs());
                 let msg = if let Some(mut m) = cell.active_mission.take() {
+                    fx_out = m.take_pending_fx();
                     let s = if m.outcome != MissionOutcome::Active && !m.outcome_recorded {
                         m.apply_mission_outcome(cell)
                     } else {
@@ -1563,12 +1591,58 @@ impl PinePointState {
                 msg
             } else {
                 String::new()
-            }
+            };
+            let had = !fx_out.is_empty();
+            inner.active_fx.extend(fx_out);
+            (summary, had)
         };
+        if added_fx {
+            self.start_fx_animation_if_needed();
+        }
         if !summary.is_empty() {
             self.show_toast(&summary);
         }
         self.refresh_all_ui();
+    }
+
+    fn start_fx_animation_if_needed(&self) {
+        let should_start = {
+            let mut inner = self.inner.borrow_mut();
+            if inner.fx_timer_active || inner.active_fx.is_empty() {
+                false
+            } else {
+                inner.fx_timer_active = true;
+                true
+            }
+        };
+        if !should_start {
+            return;
+        }
+        let st = self.clone();
+        glib::timeout_add_local(Duration::from_millis(33), move || {
+            let (keep_running, canvas) = {
+                let mut inner = st.inner.borrow_mut();
+                if inner.cleaned_up {
+                    inner.fx_timer_active = false;
+                    return glib::ControlFlow::Break;
+                }
+                for fx in &mut inner.active_fx {
+                    fx.age_ms = fx.age_ms.saturating_add(33);
+                }
+                inner.active_fx.retain(|fx| fx.age_ms < fx.max_ms);
+                let more = !inner.active_fx.is_empty();
+                if !more {
+                    inner.fx_timer_active = false;
+                }
+                (more, inner.canvas.clone())
+            };
+            canvas.queue_draw();
+            if keep_running {
+                glib::ControlFlow::Continue
+            } else {
+                glib::ControlFlow::Break
+            }
+        });
     }
 
     fn open_staging_for_directive(&self, directive_id: &str) {
@@ -1859,11 +1933,12 @@ impl PinePointState {
     }
 
     fn refresh_directives_ui(&self) {
-        let (gps_lbl, refresh_lbl, dir_box, cell_opt, gps_st) = {
+        let (gps_lbl, refresh_lbl, radar_canvas, dir_box, cell_opt, gps_st) = {
             let inner = self.inner.borrow();
             (
                 inner.dir_gps_lbl.clone(),
                 inner.dir_refresh_lbl.clone(),
+                inner.radar_canvas.clone(),
                 inner.directives_box.clone(),
                 inner.cell.clone(),
                 inner.gps_status.clone(),
@@ -1887,8 +1962,14 @@ impl PinePointState {
             cell.current_gps.lat, cell.current_gps.lon, gps_st, MISSION_START_RADIUS_M
         ));
         let rem_week = cell.weekly_refresh_epoch.saturating_sub(now);
+        let story_txt = if cell.story_act <= 5 {
+            format!("Story Act {}/5", cell.story_act)
+        } else {
+            "Campaign Complete".to_string()
+        };
         refresh_lbl.set_label(&format!(
-            "Weekly Refresh in {} · Outposts: {}",
+            "{} · Refresh {} · Outposts: {}",
+            story_txt,
             format_countdown(rem_week),
             cell.outposts.len()
         ));
@@ -1897,6 +1978,103 @@ impl PinePointState {
             let card = self.build_directive_card(dir, cell.current_gps, now);
             dir_box.append(&card);
         }
+        radar_canvas.queue_draw();
+    }
+
+    fn draw_sector_radar(&self, cr: &cairo::Context, width: f64, height: f64) {
+        cr.set_source_rgb(0.035, 0.062, 0.115);
+        let _ = cr.paint();
+
+        let cell_opt = self.inner.borrow().cell.clone();
+        let Some(cell) = cell_opt else {
+            return;
+        };
+        let anchor = cell.home_base.unwrap_or(cell.current_gps);
+        let cx = width * 0.5;
+        let cy = height * 0.5;
+        let radius = (width.min(height) * 0.44).max(12.0);
+        let max_range_m = 11_000.0;
+
+        // Range rings (5 km, 10 km)
+        cr.set_line_width(1.0);
+        cr.set_source_rgba(0.22, 0.74, 0.97, 0.22);
+        cr.arc(cx, cy, radius, 0.0, std::f64::consts::TAU);
+        let _ = cr.stroke();
+        cr.set_source_rgba(0.22, 0.74, 0.97, 0.12);
+        cr.arc(cx, cy, radius * 0.5, 0.0, std::f64::consts::TAU);
+        let _ = cr.stroke();
+        cr.move_to(cx - radius, cy);
+        cr.line_to(cx + radius, cy);
+        cr.move_to(cx, cy - radius);
+        cr.line_to(cx, cy + radius);
+        let _ = cr.stroke();
+
+        let project = |pt: GeoPoint| -> (f64, f64) {
+            let (dx, dy) = local_offset_meters(anchor, pt);
+            let sx = cx + (dx / max_range_m).clamp(-1.08, 1.08) * radius;
+            let sy = cy - (dy / max_range_m).clamp(-1.08, 1.08) * radius;
+            (sx, sy)
+        };
+
+        // Home Base diamond
+        if let Some(hb) = cell.home_base {
+            let (hx, hy) = project(hb);
+            cr.set_source_rgba(0.98, 0.80, 0.08, 0.95);
+            cr.move_to(hx, hy - 5.0);
+            cr.line_to(hx + 5.0, hy);
+            cr.line_to(hx, hy + 5.0);
+            cr.line_to(hx - 5.0, hy);
+            cr.close_path();
+            let _ = cr.fill();
+        }
+
+        // Outposts
+        for op in &cell.outposts {
+            let (ox, oy) = project(op.location);
+            cr.set_source_rgba(0.22, 0.74, 0.97, 0.9);
+            cr.move_to(ox, oy - 4.5);
+            cr.line_to(ox + 4.0, oy + 3.5);
+            cr.line_to(ox - 4.0, oy + 3.5);
+            cr.close_path();
+            let _ = cr.fill();
+        }
+
+        // Directives
+        for d in &cell.directives {
+            if d.status != DirectiveStatus::Available {
+                continue;
+            }
+            let (px, py) = project(d.start_gps);
+            if d.is_story {
+                cr.set_source_rgba(0.98, 0.80, 0.08, 1.0);
+                cr.arc(px, py, 4.8, 0.0, std::f64::consts::TAU);
+                let _ = cr.fill();
+            } else if d.is_long_range {
+                cr.set_source_rgba(0.96, 0.25, 0.52, 0.92);
+                cr.arc(px, py, 3.4, 0.0, std::f64::consts::TAU);
+                let _ = cr.fill();
+            } else {
+                cr.set_source_rgba(0.35, 0.85, 0.98, 0.88);
+                cr.arc(px, py, 3.2, 0.0, std::f64::consts::TAU);
+                let _ = cr.fill();
+            }
+        }
+
+        // Live Commander crosshair
+        let (ux, uy) = project(cell.current_gps);
+        cr.set_source_rgba(0.06, 0.86, 0.55, 1.0);
+        cr.set_line_width(1.6);
+        cr.arc(ux, uy, 4.5, 0.0, std::f64::consts::TAU);
+        let _ = cr.stroke();
+        cr.arc(ux, uy, 2.0, 0.0, std::f64::consts::TAU);
+        let _ = cr.fill();
+
+        cr.set_font_size(9.5);
+        cr.set_source_rgba(0.75, 0.84, 0.96, 0.85);
+        cr.move_to(8.0, 14.0);
+        let _ = cr.show_text("SECTOR RADAR (10km)");
+        cr.move_to(width - 76.0, 14.0);
+        let _ = cr.show_text("★Story ●Op +You");
     }
 
     fn build_directive_card(
@@ -1920,12 +2098,14 @@ impl PinePointState {
         name_lbl.add_css_class("heading");
         top.append(&name_lbl);
 
-        let badge = gtk4::Label::new(Some(if dir.status != DirectiveStatus::Available {
-            dir.status.label()
+        let badge = gtk4::Label::new(Some(&if dir.status != DirectiveStatus::Available {
+            dir.status.label().to_string()
+        } else if dir.is_story {
+            format!("STORY · ACT {}", dir.story_act)
         } else if dir.is_long_range {
-            "LONG-RANGE"
+            "LONG-RANGE".to_string()
         } else {
-            "LOCAL"
+            "LOCAL".to_string()
         }));
         badge.add_css_class("tc-pill");
         match dir.status {
@@ -1935,7 +2115,7 @@ impl PinePointState {
             }
             DirectiveStatus::Escaped => badge.add_css_class("tc-pill-warn"),
             DirectiveStatus::Available => {
-                if dir.is_long_range {
+                if dir.is_story || dir.is_long_range {
                     badge.add_css_class("tc-pill-warn");
                 } else {
                     badge.add_css_class("pp-pill-info");
@@ -1944,6 +2124,15 @@ impl PinePointState {
         }
         top.append(&badge);
         card.append(&top);
+
+        if dir.is_story && !dir.transmission.is_empty() {
+            let tx_lbl = gtk4::Label::new(Some(&dir.transmission));
+            tx_lbl.set_xalign(0.0);
+            tx_lbl.set_wrap(true);
+            tx_lbl.set_wrap_mode(pango::WrapMode::WordChar);
+            tx_lbl.add_css_class("heading");
+            card.append(&tx_lbl);
+        }
 
         let dist_m = haversine_meters(cur_gps, dir.start_gps);
         let bearing = bearing_cardinal(cur_gps, dir.start_gps);
@@ -2181,8 +2370,12 @@ impl PinePointState {
                 .count();
             let alive_o = m.operatives.iter().filter(|o| o.alive).count();
             banner_lbl.set_label(&format!(
-                "T{} · {} · {}/{} in Radio",
-                m.turn, m.codename, in_r, alive_o
+                "T{} · {} · {}/{} Radio · {}",
+                m.turn,
+                m.codename,
+                in_r,
+                alive_o,
+                m.cover_source.label()
             ));
             log_lbl.set_label(&m.last_log);
             gps_lbl.set_label(&format!("{:.0}mE, {:.0}mN", m.commander_pos_m.0, m.commander_pos_m.1));
@@ -2309,14 +2502,18 @@ impl PinePointState {
             let row = adw::ActionRow::builder()
                 .use_markup(false)
                 .title(glib::markup_escape_text(&format!(
-                    "{} ({} · Rk {})",
+                    "{} ({} · {})",
                     op.name,
-                    op.class.label(),
-                    op.rank
+                    op.rank_title(),
+                    op.class.label()
                 )))
                 .subtitle(glib::markup_escape_text(&format!(
-                    "HP {}/{} · Aim {}% · Origin: {}",
-                    op.hp, op.max_hp, op.aim, op.origin_country
+                    "HP {}/{} · Aim {}% · {} · {}",
+                    op.hp,
+                    op.max_hp,
+                    op.aim,
+                    op.class.perk_short(),
+                    op.origin_country
                 )))
                 .build();
             squad_lb.append(&row);
@@ -2329,12 +2526,43 @@ impl PinePointState {
         cr.set_source_rgb(0.043, 0.075, 0.133);
         let _ = cr.paint();
 
-        let snap = {
+        if let Some((pt, cov)) = PENDING_OSM_COVER.lock().ok().and_then(|mut g| g.take()) {
+            let mut inner = self.inner.borrow_mut();
+            if let Some(ref mut cell) = inner.cell {
+                if let Some(ref mut m) = cell.active_mission {
+                    if (m.origin.lat - pt.lat).abs() < 1e-6
+                        && (m.origin.lon - pt.lon).abs() < 1e-6
+                        && m.apply_osm_cover(cov)
+                    {
+                        let _ = save_state(cell);
+                    }
+                }
+            }
+        }
+
+        let (snap, fx_list) = {
             let inner = self.inner.borrow();
-            inner.cell.as_ref().and_then(|c| {
+            let s = inner.cell.as_ref().and_then(|c| {
                 c.active_mission.as_ref().map(|m| {
+                    let hit_badges: Vec<(usize, i32, bool)> = m
+                        .operatives
+                        .get(m.selected_op)
+                        .filter(|op| op.alive && op.ap > 0)
+                        .map(|op| {
+                            m.enemies
+                                .iter()
+                                .enumerate()
+                                .filter(|(_, e)| e.alive)
+                                .map(|(idx, e)| {
+                                    (idx, m.compute_hit_chance(op, e.x, e.y), m.is_flanked(e.x, e.y))
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
                     (
                         m.origin,
+                        m.turn,
+                        m.cover_source,
                         m.commander_pos_m,
                         m.command_range_m,
                         m.cover,
@@ -2343,15 +2571,42 @@ impl PinePointState {
                         m.objective_pos,
                         m.selected_op,
                         m.vip_escorted,
+                        m.reachable_tiles_for_selected(),
+                        m.commander_threat_enemies(),
+                        hit_badges,
                     )
                 })
-            })
+            });
+            (s, inner.active_fx.clone())
         };
-        let Some((origin, cpos_m, cmd_range_m, cover, ops, enemies, obj_pos, sel_op, vip_escorted)) =
-            snap
+        let Some((
+            origin,
+            turn,
+            cover_src,
+            cpos_m,
+            cmd_range_m,
+            cover,
+            ops,
+            enemies,
+            obj_pos,
+            sel_op,
+            vip_escorted,
+            reachable,
+            threats,
+            hit_badges,
+        )) = snap
         else {
             return;
         };
+        if turn == 1 && cover_src == CoverSource::Procedural {
+            let inflight = self.inner.borrow().inflight_cover.clone();
+            fetch_sector_cover_async(origin, inflight, move |grid| {
+                if let Ok(mut slot) = PENDING_OSM_COVER.lock() {
+                    *slot = Some((origin, grid));
+                }
+                schedule_canvas_redraw();
+            });
+        }
 
         let (ctx_x, ctx_y, px_in, py_in) =
             crate::geo::lat_lon_to_osm_tile(origin.lat, origin.lon, OSM_ZOOM);
@@ -2432,6 +2687,13 @@ impl PinePointState {
             }
         }
 
+        // Reachable movement highlights for selected operative
+        for &(rx, ry) in &reachable {
+            cr.set_source_rgba(0.22, 0.74, 0.97, 0.12);
+            cr.rectangle(rx as f64 * cell_w + 1.5, ry as f64 * cell_h + 1.5, cell_w - 3.0, cell_h - 3.0);
+            let _ = cr.fill();
+        }
+
         if !vip_escorted {
             let ox = (obj_pos.0 as f64 + 0.5) * cell_w;
             let oy = (obj_pos.1 as f64 + 0.5) * cell_h;
@@ -2444,7 +2706,25 @@ impl PinePointState {
             let _ = cr.fill();
         }
 
-        for en in &enemies {
+        let cmd_sx = ((cpos_m.0 + ENGAGEMENT_HALF_M) / (ENGAGEMENT_HALF_M * 2.0)) * width;
+        let cmd_sy = ((ENGAGEMENT_HALF_M - cpos_m.1) / (ENGAGEMENT_HALF_M * 2.0)) * height;
+
+        // Crimson Commander threat sightlines
+        for &ti in &threats {
+            if let Some(en) = enemies.get(ti) {
+                let ex = (en.x as f64 + 0.5) * cell_w;
+                let ey = (en.y as f64 + 0.5) * cell_h;
+                cr.set_source_rgba(0.96, 0.25, 0.32, 0.55);
+                cr.set_line_width(1.3);
+                cr.set_dash(&[4.0, 4.0], 0.0);
+                cr.move_to(ex, ey);
+                cr.line_to(cmd_sx, cmd_sy);
+                let _ = cr.stroke();
+                cr.set_dash(&[], 0.0);
+            }
+        }
+
+        for (ei, en) in enemies.iter().enumerate() {
             if !en.alive {
                 continue;
             }
@@ -2457,6 +2737,31 @@ impl PinePointState {
             }
             cr.arc(cx, cy, cell_w.min(cell_h) * 0.32, 0.0, std::f64::consts::TAU);
             let _ = cr.fill();
+
+            // Enemy HP bar
+            let frac = (f64::from(en.hp) / f64::from(en.max_hp.max(1))).clamp(0.0, 1.0);
+            let bw = cell_w * 0.72;
+            let bx = cx - bw * 0.5;
+            let by = cy + cell_h * 0.34;
+            cr.set_source_rgba(0.0, 0.0, 0.0, 0.7);
+            cr.rectangle(bx, by, bw, 3.0);
+            let _ = cr.fill();
+            cr.set_source_rgba(0.96, 0.28, 0.32, 0.95);
+            cr.rectangle(bx, by, bw * frac, 3.0);
+            let _ = cr.fill();
+
+            // Hit-% badge when selected operative can shoot
+            if let Some((_, pct, flanked)) = hit_badges.iter().find(|(id, _, _)| *id == ei) {
+                let tag = if *flanked {
+                    format!("FLK {pct}%")
+                } else {
+                    format!("{pct}%")
+                };
+                cr.set_font_size(8.5);
+                cr.set_source_rgba(if *flanked { 0.98 } else { 0.95 }, 0.85, 0.22, 0.96);
+                cr.move_to(cx - cell_w * 0.44, cy - cell_h * 0.36);
+                let _ = cr.show_text(&tag);
+            }
         }
 
         for (i, op) in ops.iter().enumerate() {
@@ -2465,19 +2770,46 @@ impl PinePointState {
             }
             let cx = (op.x as f64 + 0.5) * cell_w;
             let cy = (op.y as f64 + 0.5) * cell_h;
+            if op.overwatch {
+                cr.set_source_rgba(0.38, 0.85, 0.98, 0.9);
+                cr.set_line_width(1.6);
+                cr.arc(cx, cy, cell_w.min(cell_h) * 0.38, 0.0, std::f64::consts::TAU);
+                let _ = cr.stroke();
+            }
             if i == sel_op {
                 cr.set_source_rgba(0.98, 0.85, 0.20, 0.95);
                 cr.set_line_width(2.2);
-                cr.arc(cx, cy, cell_w.min(cell_h) * 0.42, 0.0, std::f64::consts::TAU);
+                cr.arc(cx, cy, cell_w.min(cell_h) * 0.44, 0.0, std::f64::consts::TAU);
                 let _ = cr.stroke();
             }
             cr.set_source_rgba(0.06, 0.72, 0.51, 0.96);
             cr.arc(cx, cy, cell_w.min(cell_h) * 0.30, 0.0, std::f64::consts::TAU);
             let _ = cr.fill();
+
+            // Class initial & HP pip bar
+            let init = match op.class {
+                crate::state::OperativeClass::Ranger => "R",
+                crate::state::OperativeClass::Sniper => "S",
+                crate::state::OperativeClass::Demolitions => "D",
+                crate::state::OperativeClass::Medic => "M",
+            };
+            cr.set_font_size(8.5);
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.95);
+            cr.move_to(cx - 3.0, cy + 3.0);
+            let _ = cr.show_text(init);
+
+            let frac = (f64::from(op.hp) / f64::from(op.max_hp.max(1))).clamp(0.0, 1.0);
+            let bw = cell_w * 0.72;
+            let bx = cx - bw * 0.5;
+            let by = cy + cell_h * 0.34;
+            cr.set_source_rgba(0.0, 0.0, 0.0, 0.7);
+            cr.rectangle(bx, by, bw, 3.0);
+            let _ = cr.fill();
+            cr.set_source_rgba(0.18, 0.86, 0.55, 0.95);
+            cr.rectangle(bx, by, bw * frac, 3.0);
+            let _ = cr.fill();
         }
 
-        let cmd_sx = ((cpos_m.0 + ENGAGEMENT_HALF_M) / (ENGAGEMENT_HALF_M * 2.0)) * width;
-        let cmd_sy = ((ENGAGEMENT_HALF_M - cpos_m.1) / (ENGAGEMENT_HALF_M * 2.0)) * height;
         let rad_px = (cmd_range_m / (ENGAGEMENT_HALF_M * 2.0)) * width.min(height);
 
         cr.set_source_rgba(0.22, 0.74, 0.97, 0.65);
@@ -2490,6 +2822,65 @@ impl PinePointState {
         cr.set_source_rgba(0.98, 0.80, 0.08, 1.0);
         cr.arc(cmd_sx, cmd_sy, 6.0, 0.0, std::f64::consts::TAU);
         let _ = cr.fill();
+
+        // Combat VFX overlay pass
+        for fx in &fx_list {
+            let p = (f64::from(fx.age_ms) / f64::from(fx.max_ms.max(1))).clamp(0.0, 1.0);
+            let alpha = 1.0 - p;
+            match &fx.kind {
+                CombatFxKind::Tracer {
+                    from,
+                    to,
+                    hit,
+                    is_enemy,
+                } => {
+                    if *is_enemy {
+                        cr.set_source_rgba(0.98, 0.30, 0.30, alpha);
+                    } else if *hit {
+                        cr.set_source_rgba(0.28, 0.92, 0.98, alpha);
+                    } else {
+                        cr.set_source_rgba(0.98, 0.85, 0.30, alpha * 0.75);
+                    }
+                    cr.set_line_width(2.6);
+                    cr.move_to(from.0 * cell_w, from.1 * cell_h);
+                    cr.line_to(to.0 * cell_w, to.1 * cell_h);
+                    let _ = cr.stroke();
+                }
+                CombatFxKind::Blast { gx, gy } => {
+                    let bx = (*gx as f64 + 0.5) * cell_w;
+                    let by = (*gy as f64 + 0.5) * cell_h;
+                    cr.set_source_rgba(0.98, 0.58, 0.14, alpha);
+                    cr.set_line_width(3.0);
+                    cr.arc(bx, by, cell_w * (0.4 + p * 1.4), 0.0, std::f64::consts::TAU);
+                    let _ = cr.stroke();
+                }
+                CombatFxKind::Heal { gx, gy } => {
+                    let hx = (*gx as f64 + 0.5) * cell_w;
+                    let hy = (*gy as f64 + 0.5) * cell_h;
+                    cr.set_source_rgba(0.20, 0.92, 0.56, alpha);
+                    cr.set_line_width(2.5);
+                    cr.arc(hx, hy, cell_w * (0.3 + p * 0.9), 0.0, std::f64::consts::TAU);
+                    let _ = cr.stroke();
+                }
+                CombatFxKind::FloatingText {
+                    gx,
+                    gy,
+                    text,
+                    is_good,
+                } => {
+                    let tx = (*gx as f64 + 0.2) * cell_w;
+                    let ty = (*gy as f64 + 0.3) * cell_h - p * 16.0;
+                    cr.set_font_size(11.0);
+                    if *is_good {
+                        cr.set_source_rgba(0.98, 0.85, 0.25, alpha);
+                    } else {
+                        cr.set_source_rgba(0.98, 0.38, 0.38, alpha);
+                    }
+                    cr.move_to(tx, ty);
+                    let _ = cr.show_text(text);
+                }
+            }
+        }
     }
 
     fn ensure_tile_cached(&self, z: u32, x: u32, y: u32) {

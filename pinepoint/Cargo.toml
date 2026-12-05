@@ -1,6 +1,6 @@
 [package]
 name = "pinepoint"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Location-based X-COM style resistance game taking encrypted directives from secret central command Pine Point"
 

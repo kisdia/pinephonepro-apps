@@ -52,10 +52,12 @@ def _build_mock_fs(root: Path, *, healthy: bool) -> tuple[Path, Path, Path, Path
     _write(usb / "power" / "persist", "1\n" if healthy else "0\n")
     _write(usb / "power" / "autosuspend_delay_ms", "-1\n" if healthy else "3000\n")
 
-    # CPU & Thermals
-    for pol in ("policy0", "policy4"):
-        _write(sys_r / "devices" / "system" / "cpu" / "cpufreq" / pol / "scaling_governor", "schedutil\n" if healthy else "ondemand\n")
-        _write(sys_r / "devices" / "system" / "cpu" / "cpufreq" / pol / "schedutil" / "rate_limit_us", "2000\n")
+    # CPU, GPU Devfreq & Thermals
+    _write(sys_r / "devices" / "system" / "cpu" / "cpufreq" / "policy0" / "scaling_governor", "schedutil\n" if healthy else "ondemand\n")
+    _write(sys_r / "devices" / "system" / "cpu" / "cpufreq" / "policy0" / "schedutil" / "rate_limit_us", "10000\n" if healthy else "2000\n")
+    _write(sys_r / "devices" / "system" / "cpu" / "cpufreq" / "policy4" / "scaling_governor", "schedutil\n" if healthy else "ondemand\n")
+    _write(sys_r / "devices" / "system" / "cpu" / "cpufreq" / "policy4" / "schedutil" / "rate_limit_us", "5000\n" if healthy else "2000\n")
+    _write(sys_r / "class" / "devfreq" / "ff9a0000.gpu" / "polling_interval", "100\n" if healthy else "50\n")
     for idx, (zt, temp, policy) in enumerate(
         [
             ("rk818-battery", 25000, "power_allocator" if healthy else "step_wise"),
@@ -74,7 +76,23 @@ def _build_mock_fs(root: Path, *, healthy: bool) -> tuple[Path, Path, Path, Path
     _write(proc_r / "swaps", "Filename\tType\n/dev/zram0\tpartition\n" if healthy else "Filename\tType\n")
     _write(proc_r / "sys" / "vm" / "swappiness", "100\n" if healthy else "60\n")
     _write(proc_r / "sys" / "vm" / "vfs_cache_pressure", "50\n" if healthy else "100\n")
+    _write(proc_r / "sys" / "vm" / "watermark_boost_factor", "0\n" if healthy else "15000\n")
+    _write(proc_r / "sys" / "vm" / "dirty_writeback_centisecs", "1500\n" if healthy else "500\n")
+    _write(proc_r / "sys" / "vm" / "dirty_expire_centisecs", "3000\n")
+    _write(proc_r / "sys" / "net" / "ipv4" / "tcp_congestion_control", "cubic\n")
+    _write(proc_r / "sys" / "net" / "ipv4" / "tcp_available_congestion_control", "reno cubic\n")
+    _write(proc_r / "sys" / "net" / "core" / "default_qdisc", "fq_codel\n")
+    _write(proc_r / "mounts", "/dev/mmcblk2p2 / ext4 rw,noatime 0 0\n" if healthy else "/dev/mmcblk2p2 / ext4 rw,relatime 0 0\n")
+    _write(proc_r / "modules", "brcmfmac 100 0 - Live 0x0\n" if healthy else "brcmfmac 100 0 - Live 0x0\njoydev 10 0 - Live 0x0\n")
     _write(sys_r / "kernel" / "mm" / "lru_gen" / "min_ttl_ms", "1000\n")
+    _write(sys_r / "kernel" / "mm" / "lru_gen" / "enabled", "0x0007\n" if healthy else "0x0001\n")
+    _write(sys_r / "kernel" / "mm" / "transparent_hugepage" / "enabled", "always [madvise] never\n" if healthy else "[always] madvise never\n")
+    _write(sys_r / "kernel" / "mm" / "transparent_hugepage" / "defrag", "always defer [defer+madvise] madvise never\n" if healthy else "always defer defer+madvise [madvise] never\n")
+    _write(sys_r / "block" / "zram0" / "comp_algorithm", "[lz4] lz4hc zstd deflate\n")
+    _write(sys_r / "block" / "mmcblk2" / "queue" / "scheduler", "[none] mq-deadline\n" if healthy else "none [mq-deadline]\n")
+    _write(sys_r / "block" / "mmcblk2" / "queue" / "read_ahead_kb", "256\n" if healthy else "128\n")
+    _write(sys_r / "bus" / "iio" / "devices" / "iio:device3" / "name", "mpu6500\n")
+    _write(sys_r / "bus" / "iio" / "devices" / "iio:device3" / "sampling_frequency", "20\n" if healthy else "50\n")
 
     # patches & home
     _write(patches_r / "rk818_battery.patch", "patch\n")
@@ -83,10 +101,14 @@ def _build_mock_fs(root: Path, *, healthy: bool) -> tuple[Path, Path, Path, Path
 
     if healthy:
         _write(etc_r / "udev" / "rules.d" / "81-modem-eg25-ppp.rules", "# rule\n")
+        _write(etc_r / "udev" / "rules.d" / "60-pinephonepro-mmc-io.rules", "# mmc\n")
+        _write(etc_r / "udev" / "rules.d" / "60-pinephonepro-sensors.rules", "# sensors\n")
         _write(etc_r / "systemd" / "system" / "eg25-manager.service.d" / "restart.conf", "[Service]\n")
         _write(etc_r / "tmpfiles.d" / "cpufreq-schedutil.conf", "w\n")
         _write(etc_r / "tmpfiles.d" / "pinephonepro-thermal-vm.conf", "w\n")
+        _write(etc_r / "tmpfiles.d" / "pinephonepro-kernel-mm.conf", "w\n")
         _write(etc_r / "sysctl.d" / "99-pinephonepro-zram.conf", "vm.swappiness=100\n")
+        _write(etc_r / "sysctl.d" / "99-pinephonepro-kernel-opt.conf", "vm.watermark_boost_factor=0\n")
         _write(etc_r / "default" / "earlyoom", 'EARLYOOM_ARGS="--avoid phosh|ModemManager"\n')
         _write(etc_r / "systemd" / "journald.conf.d" / "50-size.conf", "SystemMaxUse=100M\n")
         _write(etc_r / "geoclue" / "conf.d" / "pinecamera.conf", "[pinecamera]\n")
@@ -133,6 +155,8 @@ class PineDoctorDiagnosticsTests(unittest.TestCase):
                     return 0, "", ""
                 if key == "pw-dump":
                     return 0, '[{"info":{"props":{"media.class":"Video/Source"}}}]', ""
+                if "get power_save" in key:
+                    return 0, "Power save: on", ""
                 return 0, "", ""
 
             diag = SystemDiagnostics(
@@ -142,6 +166,9 @@ class PineDoctorDiagnosticsTests(unittest.TestCase):
             self.assertEqual(compute_health_score(items), 100)
             self.assertEqual(snap.kernel_release, "6.18-rockchip")
             self.assertFalse(any(i.status in ("warn", "error") for i in items))
+            by_id = {i.id: i for i in items}
+            self.assertEqual(by_id["kernel_driver_roadmap"].status, "info")
+            self.assertFalse(by_id["kernel_driver_roadmap"].fix_available)
 
     def test_degraded_mock_system_flags_battery_modem_mms_thermal_and_crashes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -177,6 +204,8 @@ class PineDoctorDiagnosticsTests(unittest.TestCase):
                     return 0, "", ""
                 if key == "pw-dump":
                     return 0, "[]", ""
+                if "get power_save" in key:
+                    return 0, "Power save: off", ""
                 return 0, "", ""
 
             with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": str(home_r / ".cache")}):
@@ -197,6 +226,17 @@ class PineDoctorDiagnosticsTests(unittest.TestCase):
             self.assertEqual(by_id["zram_vm"].status, "warn")
             self.assertEqual(by_id["earlyoom_guard"].status, "warn")
             self.assertEqual(by_id["app_crash_logs"].status, "warn")
+            for opt_id in (
+                "cpu_governor",
+                "kernel_thp_mglru",
+                "kernel_vm_writeback",
+                "kernel_mmc_io",
+                "kernel_sensor_irq",
+                "kernel_wifi_tcp",
+            ):
+                self.assertTrue(by_id[opt_id].fix_available, opt_id)
+                self.assertTrue(by_id[opt_id].requires_root, opt_id)
+            self.assertEqual(by_id["kernel_wifi_tcp"].status, "warn")
 
             md = export_report_markdown(snap, items)
             self.assertIn("# PinePhone Pro System Diagnostics Report", md)
@@ -230,11 +270,20 @@ class PineDoctorDiagnosticsTests(unittest.TestCase):
     def test_live_readonly_smoke_scan_completes_quickly(self) -> None:
         diag = SystemDiagnostics()
         snap, items = diag.run_all_diagnostics()
-        self.assertGreaterEqual(len(items), 16)
+        self.assertGreaterEqual(len(items), 22)
         self.assertTrue(snap.kernel_release)
         by_id = {i.id: i for i in items}
-        self.assertIn("kernel_battery_patch", by_id)
-        self.assertIn("modem_usb_power", by_id)
+        for cid in (
+            "kernel_battery_patch",
+            "modem_usb_power",
+            "kernel_thp_mglru",
+            "kernel_vm_writeback",
+            "kernel_mmc_io",
+            "kernel_sensor_irq",
+            "kernel_wifi_tcp",
+            "kernel_driver_roadmap",
+        ):
+            self.assertIn(cid, by_id, cid)
         self.assertEqual(by_id["mms_config"].status, "ok")
 
 
@@ -249,7 +298,7 @@ sys.path.insert(0, os.environ["PINEDOCTOR_ROOT"])
 import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import GLib
+from gi.repository import GLib, Gtk
 from pinedoctor.ui import PineDoctorApp
 from pinedoctor.checks import SystemDiagnostics, TelemetrySnapshot, DiagnosticItem
 
@@ -315,7 +364,10 @@ class TestApp(PineDoctorApp):
             step["n"] += 1
             if n == 0:
                 assert win.score_lbl.get_text() == "92"
+                min_w, _nat_w, _, _ = win.measure(Gtk.Orientation.HORIZONTAL, -1)
+                assert min_w <= 360, f"Minimum width exceeded 360px: {min_w}"
                 win.view_stack.set_visible_child_name("diagnostics")
+                win._filter_btns["kernel"].set_active(True)
                 win._filter_btns["modem"].set_active(True)
                 return True
             if n == 1:

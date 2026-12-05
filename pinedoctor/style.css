@@ -110,3 +110,9 @@ window.pinedoctor-window {
     border-radius: 8px;
     padding: 6px 8px;
 }
+
+.opt-pill {
+    border-radius: 999px;
+    padding: 6px 12px;
+    font-size: 13px;
+}

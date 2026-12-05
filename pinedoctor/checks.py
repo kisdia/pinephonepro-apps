@@ -64,7 +64,7 @@ class TelemetrySnapshot:
 @dataclass
 class DiagnosticItem:
     id: str
-    category: str          # battery | modem | thermal | memory | storage | services
+    category: str          # battery | modem | thermal | memory | storage | kernel | services
     title: str
     status: str            # ok | info | warn | error
     summary: str
@@ -101,9 +101,15 @@ def _read_text(path: Path, default: str = "") -> str:
 def _read_int(path: Path, default: int = 0) -> int:
     raw = _read_text(path, "")
     try:
-        return int(raw)
+        return int(raw, 0)
     except ValueError:
         return default
+
+
+def _parse_bracketed_option(raw: str) -> str:
+    """Extract the active '[value]' token from kernel sysfs option lists."""
+    m = re.search(r"\[([^\]]+)\]", raw)
+    return m.group(1).strip() if m else raw.strip()
 
 
 def _safe_exists(path: Path) -> Optional[bool]:
@@ -184,6 +190,7 @@ class SystemDiagnostics:
         self.home_dir = home_dir or Path.home()
         self.patches_dir = patches_dir or Path("/home/mobian/pinephonepro-apps/patches")
         self.runner = runner
+        self._cached_kernel_release: Optional[str] = None
 
     def _find_battery_dir(self) -> Optional[Path]:
         psu_root = self.sys_root / "class" / "power_supply"
@@ -263,8 +270,10 @@ class SystemDiagnostics:
     def collect_telemetry(self) -> TelemetrySnapshot:
         """Collect fast hardware, battery, thermal, memory, and cellular snapshot."""
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        rc_u, uname_out, _ = self.runner(["uname", "-r"], 2.0)
-        kernel = uname_out if rc_u == 0 and uname_out else os.uname().release
+        if self._cached_kernel_release is None:
+            rc_u, uname_out, _ = self.runner(["uname", "-r"], 2.0)
+            self._cached_kernel_release = uname_out if rc_u == 0 and uname_out else os.uname().release
+        kernel = self._cached_kernel_release
 
         up_sec = 0.0
         up_raw = _read_text(self.proc_root / "uptime").split()
@@ -351,9 +360,15 @@ class SystemDiagnostics:
             self._check_mms_config(),
             self._check_cpu_governor(),
             self._check_thermal_policy(snap),
+            self._check_thp_mglru(),
             self._check_zram_vm(snap),
+            self._check_vm_writeback_watermark(),
             self._check_earlyoom(),
+            self._check_mmc_io_scheduler(),
             self._check_disk_space(snap),
+            self._check_sensor_irq_polling(),
+            self._check_wifi_tcp_modules(),
+            self._check_kernel_driver_roadmap(),
             self._check_journald_cap(),
             self._check_user_bloat_daemons(),
             self._check_system_idle_services(),
@@ -654,37 +669,59 @@ class SystemDiagnostics:
         g0 = _read_text(cpu_base / "policy0" / "scaling_governor", "unknown")
         g4 = _read_text(cpu_base / "policy4" / "scaling_governor", "unknown")
         rl0 = _read_text(cpu_base / "policy0" / "schedutil" / "rate_limit_us", "?")
+        rl4 = _read_text(cpu_base / "policy4" / "schedutil" / "rate_limit_us", "?")
+        rl0_int = _read_int(cpu_base / "policy0" / "schedutil" / "rate_limit_us", 0)
+        rl4_int = _read_int(cpu_base / "policy4" / "schedutil" / "rate_limit_us", 0)
+        gpu_poll_p = self.sys_root / "class" / "devfreq" / "ff9a0000.gpu" / "polling_interval"
+        gpu_poll_int = _read_int(gpu_poll_p, 0) if gpu_poll_p.exists() else None
         conf = self.etc_root / "tmpfiles.d" / "cpufreq-schedutil.conf"
-        if g0 != "schedutil" or g4 != "schedutil" or not conf.exists():
+        needs_opt = (
+            g0 != "schedutil"
+            or g4 != "schedutil"
+            or not conf.exists()
+            or (0 < rl0_int < 6000)
+            or (0 < rl4_int < 4000)
+            or (gpu_poll_int is not None and 0 < gpu_poll_int < 100)
+        )
+        if needs_opt:
+            lines = [
+                "w /sys/devices/system/cpu/cpufreq/policy0/scaling_governor - - - - schedutil",
+                "w /sys/devices/system/cpu/cpufreq/policy4/scaling_governor - - - - schedutil",
+                "w /sys/devices/system/cpu/cpufreq/policy0/schedutil/rate_limit_us - - - - 10000",
+                "w /sys/devices/system/cpu/cpufreq/policy4/schedutil/rate_limit_us - - - - 5000",
+            ]
+            if gpu_poll_p.exists():
+                lines.append("w /sys/class/devfreq/ff9a0000.gpu/polling_interval - - - - 100")
+            body = "\\n".join(lines) + "\\n"
             cmd = (
-                "printf 'w /sys/devices/system/cpu/cpufreq/policy0/scaling_governor - - - - schedutil\\n"
-                "w /sys/devices/system/cpu/cpufreq/policy4/scaling_governor - - - - schedutil\\n"
-                "w /sys/devices/system/cpu/cpufreq/policy0/schedutil/rate_limit_us - - - - 2000\\n"
-                "w /sys/devices/system/cpu/cpufreq/policy4/schedutil/rate_limit_us - - - - 2000\\n' "
-                "> /etc/tmpfiles.d/cpufreq-schedutil.conf && systemd-tmpfiles --create /etc/tmpfiles.d/cpufreq-schedutil.conf"
+                f"printf '{body}' > /etc/tmpfiles.d/cpufreq-schedutil.conf "
+                "&& systemd-tmpfiles --create /etc/tmpfiles.d/cpufreq-schedutil.conf"
             )
+            gpu_cur = f", gpu_poll={gpu_poll_int}ms" if gpu_poll_int is not None else ""
             return DiagnosticItem(
                 id="cpu_governor",
                 category="thermal",
-                title="CPU Governor & Rate Limit Optimization",
+                title="CPU/GPU DVFS Rate-Limit Optimization",
                 status="info",
-                current_value=f"policy0={g0} ({rl0}us), policy4={g4}, tmpfiles={'yes' if conf.exists() else 'no'}",
-                recommended_value="schedutil (2000us) persisted via tmpfiles.d",
-                summary="Persisting schedutil with 2000us rate limit curbs wakeup frequency spikes.",
+                current_value=f"p0={g0} ({rl0}us), p4={g4} ({rl4}us){gpu_cur}, tmpfiles={'yes' if conf.exists() else 'no'}",
+                recommended_value="schedutil p0=10000us, p4=5000us, gpu_poll=100ms",
+                summary="Raising schedutil & GPU devfreq intervals curbs I2C PMIC/regulator IRQ storms (~430 IRQs/s measured at 2000us).",
+                details="Applies balanced DVFS rate limits on Cortex-A53/A72 + Panfrost devfreq and persists via tmpfiles.d.",
                 fix_available=True,
                 requires_root=True,
-                fix_label="Tune CPU Governor",
+                fix_label="Tune CPU/GPU DVFS",
                 fix_command=cmd,
                 is_optimization=True,
             )
+        gpu_cur = f", gpu_poll={gpu_poll_int}ms" if gpu_poll_int is not None else ""
         return DiagnosticItem(
             id="cpu_governor",
             category="thermal",
-            title="CPU Frequency Governor (big.LITTLE)",
+            title="CPU/GPU DVFS & Governor (big.LITTLE)",
             status="ok",
-            current_value=f"policy0={g0} ({rl0}us), policy4={g4}",
-            recommended_value="schedutil",
-            summary="Both CPU clusters use schedutil with persisted 2000us rate limiting.",
+            current_value=f"p0={g0} ({rl0}us), p4={g4} ({rl4}us){gpu_cur}",
+            recommended_value="schedutil p0=10000us, p4=5000us, gpu_poll=100ms",
+            summary="CPU schedutil rate limits and GPU devfreq polling interval are persisted for low-IRQ efficiency.",
         )
 
     def _check_thermal_policy(self, snap: TelemetrySnapshot) -> DiagnosticItem:
@@ -1082,6 +1119,342 @@ class SystemDiagnostics:
             current_value="No process >= 450 MiB RSS",
             recommended_value="< 450 MiB",
             summary="Running user/system processes are within normal memory bounds.",
+        )
+
+    def _check_thp_mglru(self) -> DiagnosticItem:
+        thp_p = self.sys_root / "kernel" / "mm" / "transparent_hugepage" / "enabled"
+        defrag_p = self.sys_root / "kernel" / "mm" / "transparent_hugepage" / "defrag"
+        lru_p = self.sys_root / "kernel" / "mm" / "lru_gen" / "enabled"
+        conf = self.etc_root / "tmpfiles.d" / "pinephonepro-kernel-mm.conf"
+
+        thp_val = _parse_bracketed_option(_read_text(thp_p, ""))
+        defrag_val = _parse_bracketed_option(_read_text(defrag_p, ""))
+        lru_raw = _read_text(lru_p, "")
+        lru_int = _read_int(lru_p, -1) if lru_raw else -1
+
+        thp_needs = thp_p.exists() and thp_val == "always"
+        lru_needs = lru_p.exists() and 0 <= lru_int < 7
+        conf_needs = thp_p.exists() and not conf.exists()
+
+        if thp_needs or lru_needs or conf_needs:
+            lines: List[str] = []
+            if thp_p.exists():
+                lines.append("w /sys/kernel/mm/transparent_hugepage/enabled - - - - madvise")
+            if defrag_p.exists():
+                lines.append("w /sys/kernel/mm/transparent_hugepage/defrag - - - - defer+madvise")
+            if lru_p.exists():
+                lines.append("w /sys/kernel/mm/lru_gen/enabled - - - - 7")
+            body = "\\n".join(lines) + "\\n"
+            cmd = (
+                f"printf '{body}' > /etc/tmpfiles.d/pinephonepro-kernel-mm.conf "
+                "&& systemd-tmpfiles --create /etc/tmpfiles.d/pinephonepro-kernel-mm.conf"
+            )
+            cur = f"THP={thp_val or 'n/a'} (defrag={defrag_val or 'n/a'}), MGLRU={lru_raw or 'n/a'}, conf={'yes' if conf.exists() else 'no'}"
+            return DiagnosticItem(
+                id="kernel_thp_mglru",
+                category="kernel",
+                title="THP & Multi-Gen LRU Kernel MM",
+                status="info",
+                current_value=cur,
+                recommended_value="THP=madvise (defer+madvise), MGLRU=0x0007",
+                summary="Switch THP from [always] to madvise and enable full MGLRU flags (0x0007) for 4 GB RAM + ZRAM.",
+                details="Prevents 2 MiB anonymous bloat, khugepaged wakeups, and poor ZRAM compression on 4 GB RAM.",
+                fix_available=bool(lines),
+                requires_root=True,
+                fix_label="Tune THP & MGLRU",
+                fix_command=cmd,
+                is_optimization=True,
+            )
+        return DiagnosticItem(
+            id="kernel_thp_mglru",
+            category="kernel",
+            title="THP & Multi-Gen LRU Kernel MM",
+            status="ok",
+            current_value=f"THP={thp_val or 'n/a'}, MGLRU={lru_raw or 'n/a'}",
+            recommended_value="THP=madvise, MGLRU=0x0007",
+            summary="Transparent Huge Pages (madvise) and full MGLRU (0x0007) are persisted.",
+        )
+
+    def _check_vm_writeback_watermark(self) -> DiagnosticItem:
+        vm_dir = self.proc_root / "sys" / "vm"
+        wb_p = vm_dir / "watermark_boost_factor"
+        dwb_p = vm_dir / "dirty_writeback_centisecs"
+        dexp_p = vm_dir / "dirty_expire_centisecs"
+        zram_alg = _parse_bracketed_option(_read_text(self.sys_root / "block" / "zram0" / "comp_algorithm", ""))
+        conf = self.etc_root / "sysctl.d" / "99-pinephonepro-kernel-opt.conf"
+
+        wb_int = _read_int(wb_p, -1)
+        dwb_int = _read_int(dwb_p, -1)
+        dexp_int = _read_int(dexp_p, -1)
+
+        needs_opt = (wb_int > 0) or (0 < dwb_int < 1000) or (wb_p.exists() and not conf.exists())
+        zram_note = f"ZRAM comp_algorithm={zram_alg or 'n/a'} (lz4=lowest latency/battery; zstd=~35% higher compression ratio)."
+        if needs_opt:
+            cmd = (
+                "printf 'vm.watermark_boost_factor = 0\\n"
+                "vm.watermark_scale_factor = 125\\n"
+                "vm.dirty_writeback_centisecs = 1500\\n"
+                "vm.dirty_expire_centisecs = 3000\\n' "
+                "> /etc/sysctl.d/99-pinephonepro-kernel-opt.conf && sysctl --system"
+            )
+            return DiagnosticItem(
+                id="kernel_vm_writeback",
+                category="kernel",
+                title="VM Watermark & Dirty Writeback",
+                status="info",
+                current_value=(
+                    f"watermark_boost={wb_int if wb_int >= 0 else 'n/a'}, "
+                    f"dirty_writeback={dwb_int if dwb_int >= 0 else 'n/a'}cs, "
+                    f"conf={'yes' if conf.exists() else 'no'}"
+                ),
+                recommended_value="watermark_boost=0, watermark_scale=125, dirty_writeback=1500cs (15s)",
+                summary="Disable watermark_boost kswapd storms and raise eMMC dirty writeback to 15 s for speed & battery.",
+                details=zram_note,
+                fix_available=True,
+                requires_root=True,
+                fix_label="Tune VM Writeback",
+                fix_command=cmd,
+                is_optimization=True,
+            )
+        return DiagnosticItem(
+            id="kernel_vm_writeback",
+            category="kernel",
+            title="VM Watermark & Dirty Writeback",
+            status="ok",
+            current_value=f"watermark_boost={wb_int}, dirty_writeback={dwb_int}cs, dirty_expire={dexp_int}cs",
+            recommended_value="watermark_boost=0, dirty_writeback=1500cs",
+            summary="VM reclaim boost is disabled and dirty writeback batching is active.",
+            details=zram_note,
+        )
+
+    def _check_mmc_io_scheduler(self) -> DiagnosticItem:
+        block_root = self.sys_root / "block"
+        devs: List[tuple[str, str, str, int]] = []
+        if block_root.is_dir():
+            for blk in sorted(block_root.iterdir()):
+                if not re.match(r"^mmcblk\d+$", blk.name):
+                    continue
+                raw_sched = _read_text(blk / "queue" / "scheduler", "")
+                active_sched = _parse_bracketed_option(raw_sched)
+                ra_kb = _read_int(blk / "queue" / "read_ahead_kb", 0)
+                devs.append((blk.name, active_sched, raw_sched, ra_kb))
+
+        root_opts = ""
+        for line in _read_text(self.proc_root / "mounts").splitlines():
+            parts = line.split()
+            if len(parts) >= 4 and parts[1] == "/":
+                root_opts = parts[3]
+                break
+
+        udev_rule = self.etc_root / "udev" / "rules.d" / "60-pinephonepro-mmc-io.rules"
+        needs_opt = any(
+            ((sched != "none" and "none" in raw) or (0 <= ra < 256))
+            for _, sched, raw, ra in devs
+        ) or (bool(devs) and not udev_rule.exists())
+
+        root_note = (
+            "Root '/' mounts with relatime; adding 'noatime' in /etc/fstab (matching /media/sd) avoids metadata writes on reads."
+            if "relatime" in root_opts
+            else (f"Root mount options: {root_opts}." if root_opts else "Check /etc/fstab for noatime on flash rootfs.")
+        )
+        dev_summary = ", ".join(f"{n}:{s or '?'}({ra}K)" for n, s, _, ra in devs) if devs else "no mmcblk devices"
+        if needs_opt:
+            cmd = (
+                "printf 'ACTION==\"add|change\", KERNEL==\"mmcblk[0-9]\", "
+                "ATTR{queue/scheduler}=\"none\", ATTR{queue/read_ahead_kb}=\"256\"\\n' "
+                "> /etc/udev/rules.d/60-pinephonepro-mmc-io.rules && "
+                "for q in /sys/block/mmcblk[0-9]/queue; do "
+                "[ -w \"$q/scheduler\" ] && echo none > \"$q/scheduler\" 2>/dev/null || true; "
+                "[ -w \"$q/read_ahead_kb\" ] && echo 256 > \"$q/read_ahead_kb\" 2>/dev/null || true; "
+                "done && udevadm control --reload-rules"
+            )
+            return DiagnosticItem(
+                id="kernel_mmc_io",
+                category="kernel",
+                title="eMMC & SD Flash I/O Scheduler",
+                status="info",
+                current_value=f"{dev_summary}; udev={'yes' if udev_rule.exists() else 'no'}",
+                recommended_value="scheduler=none, read_ahead_kb=256",
+                summary="Switch flash MMC devices from mq-deadline to 'none' and raise read-ahead to 256 KiB for faster app launches.",
+                details=root_note,
+                fix_available=True,
+                requires_root=True,
+                fix_label="Tune Flash I/O",
+                fix_command=cmd,
+                is_optimization=True,
+            )
+        return DiagnosticItem(
+            id="kernel_mmc_io",
+            category="kernel",
+            title="eMMC & SD Flash I/O Scheduler",
+            status="ok",
+            current_value=dev_summary,
+            recommended_value="scheduler=none, read_ahead_kb=256",
+            summary="Flash storage uses zero-overhead 'none' scheduling with 256 KiB read-ahead.",
+            details=root_note,
+        )
+
+    def _check_sensor_irq_polling(self) -> DiagnosticItem:
+        iio_root = self.sys_root / "bus" / "iio" / "devices"
+        sensors: List[tuple[str, str, float, Path]] = []
+        if iio_root.is_dir():
+            for dev in sorted(iio_root.glob("iio:device*")):
+                name = _read_text(dev / "name")
+                if name in ("mpu6500", "mpu6050", "inv_mpu"):
+                    raw_f = _read_text(dev / "sampling_frequency", "")
+                    try:
+                        freq = float(raw_f)
+                    except ValueError:
+                        freq = 0.0
+                    sensors.append((dev.name, name, freq, dev / "sampling_frequency"))
+
+        udev_rule = self.etc_root / "udev" / "rules.d" / "60-pinephonepro-sensors.rules"
+        needs_opt = bool(sensors) and (any(freq > 20.0 for _, _, freq, _ in sensors) or not udev_rule.exists())
+        sensor_desc = ", ".join(f"{name}({dev}:{freq:g}Hz)" for dev, name, freq, _ in sensors) if sensors else "none detected"
+
+        if needs_opt:
+            cmd = (
+                "printf 'ACTION==\"add|change\", SUBSYSTEM==\"iio\", ATTR{name}==\"mpu6500|mpu6050|inv_mpu\", "
+                "ATTR{sampling_frequency}=\"20\"\\n' "
+                "> /etc/udev/rules.d/60-pinephonepro-sensors.rules && "
+                "for d in /sys/bus/iio/devices/iio:device*; do "
+                "n=$(cat \"$d/name\" 2>/dev/null); "
+                "case \"$n\" in mpu6500|mpu6050|inv_mpu) echo 20 > \"$d/sampling_frequency\" 2>/dev/null || true;; esac; "
+                "done && udevadm control --reload-rules"
+            )
+            return DiagnosticItem(
+                id="kernel_sensor_irq",
+                category="kernel",
+                title="IMU Sensor Interrupt Rate (MPU6500)",
+                status="info",
+                current_value=f"{sensor_desc}; udev={'yes' if udev_rule.exists() else 'no'}",
+                recommended_value="20 Hz persisted via udev",
+                summary="Lowering MPU6500 rate from 50 Hz (~38k IRQs/80m) to 20 Hz cuts idle wakeups by 60%.",
+                details="20 Hz remains responsive for Phosh screen rotation while reducing continuous IIO interrupts.",
+                fix_available=True,
+                requires_root=True,
+                fix_label="Lower Sensor IRQ Rate",
+                fix_command=cmd,
+                is_optimization=True,
+            )
+        return DiagnosticItem(
+            id="kernel_sensor_irq",
+            category="kernel",
+            title="IMU Sensor Interrupt Rate (MPU6500)",
+            status="ok",
+            current_value=sensor_desc,
+            recommended_value="<= 20 Hz",
+            summary="IMU accelerometer/gyro sampling rate is tuned for low idle interrupt wakeups.",
+        )
+
+    def _check_wifi_tcp_modules(self) -> DiagnosticItem:
+        rc_iw, iw_out, _ = self.runner(["iw", "dev", "wlan0", "get", "power_save"], 2.0)
+        if rc_iw != 0 and not iw_out and Path("/sbin/iw").exists():
+            rc_iw, iw_out, _ = self.runner(["/sbin/iw", "dev", "wlan0", "get", "power_save"], 2.0)
+
+        ps_state = "unknown"
+        if "power save: on" in iw_out.lower():
+            ps_state = "on"
+        elif "power save: off" in iw_out.lower():
+            ps_state = "off"
+
+        net_ipv4 = self.proc_root / "sys" / "net" / "ipv4"
+        tcp_cc = _read_text(net_ipv4 / "tcp_congestion_control", "cubic")
+        tcp_avail = _read_text(net_ipv4 / "tcp_available_congestion_control", "reno cubic").split()
+        qdisc = _read_text(self.proc_root / "sys" / "net" / "core" / "default_qdisc", "fq_codel")
+
+        loaded_mods = {
+            line.split()[0]
+            for line in _read_text(self.proc_root / "modules").splitlines()
+            if line.strip()
+        }
+        optional_mods = [m for m in ("joydev", "usb_f_ecm", "bnep", "rfcomm") if m in loaded_mods]
+
+        udc_states: List[str] = []
+        udc_root = self.sys_root / "class" / "udc"
+        if udc_root.is_dir():
+            for udc in sorted(udc_root.iterdir()):
+                st = _read_text(udc / "state", "")
+                if st:
+                    udc_states.append(f"{udc.name}={st}")
+
+        extras: List[str] = []
+        if "bbr" not in tcp_avail:
+            extras.append("CONFIG_TCP_CONG_BBR missing in kernel (only reno/cubic available)")
+        if optional_mods:
+            extras.append(f"idle modules loaded: {', '.join(optional_mods)}")
+        if udc_states:
+            extras.append(f"UDC: {', '.join(udc_states)}")
+
+        if ps_state == "off":
+            return DiagnosticItem(
+                id="kernel_wifi_tcp",
+                category="kernel",
+                title="Wi-Fi Power Save Off (brcmfmac)",
+                status="warn",
+                current_value=f"wlan0 power_save=off, tcp={tcp_cc} ({qdisc})",
+                recommended_value="wlan0 power_save=on",
+                summary="Wi-Fi power saving is disabled on wlan0, increasing standby battery drain.",
+                details="; ".join(extras),
+                fix_available=True,
+                requires_root=True,
+                fix_label="Enable Wi-Fi Power Save",
+                fix_command="iw dev wlan0 set power_save on",
+                is_optimization=True,
+            )
+
+        if "bbr" in tcp_avail and tcp_cc != "bbr":
+            cmd = (
+                "printf 'net.core.default_qdisc = fq_codel\\n"
+                "net.ipv4.tcp_congestion_control = bbr\\n' "
+                "> /etc/sysctl.d/99-pinephonepro-net.conf && sysctl --system"
+            )
+            return DiagnosticItem(
+                id="kernel_wifi_tcp",
+                category="kernel",
+                title="Enable TCP BBR Congestion Control",
+                status="info",
+                current_value=f"wlan0 power_save={ps_state}, tcp={tcp_cc} (bbr available)",
+                recommended_value="tcp_congestion_control=bbr + fq_codel",
+                summary="BBR reduces latency and improves throughput on 4G LTE links with packet loss.",
+                details="; ".join(extras),
+                fix_available=True,
+                requires_root=True,
+                fix_label="Enable TCP BBR",
+                fix_command=cmd,
+                is_optimization=True,
+            )
+
+        return DiagnosticItem(
+            id="kernel_wifi_tcp",
+            category="kernel",
+            title="Wi-Fi Power Save & Network Stack",
+            status="ok",
+            current_value=f"wlan0 power_save={ps_state}, tcp={tcp_cc} ({qdisc})",
+            recommended_value="wlan0 power_save=on, fq_codel + bbr (if built)",
+            summary="brcmfmac Wi-Fi power saving and fq_codel queuing are active.",
+            details="; ".join(extras),
+        )
+
+    def _check_kernel_driver_roadmap(self) -> DiagnosticItem:
+        return DiagnosticItem(
+            id="kernel_driver_roadmap",
+            category="kernel",
+            title="Kernel & Driver Build-Time Roadmap",
+            status="info",
+            current_value="Source/fstab advisories (5 items)",
+            recommended_value="See docs/KERNEL_DRIVER_REVIEW.md",
+            summary=(
+                "1) Refine dwc3_core.patch with !dwc->connected / pullup guard; "
+                "2) Re-enable gated OCV & CHARGE_FINISH in rk818_battery.patch; "
+                "3) Enable CONFIG_TCP_CONG_BBR + kyber in next kernel build; "
+                "4) Add noatime to '/' in /etc/fstab; "
+                "5) Keep RK3399S 1.0/1.5 GHz OPP cap & EG25-G USB control=on for stability."
+            ),
+            details=(
+                "Note: ZRAM uses lz4 (fastest wakeup/battery) while zstd trades higher CPU for ~35% more effective RAM. "
+                "Disabling unused USB gadget g1 (usb-tethering) removes unnecessary dwc3 activity on battery."
+            ),
         )
 
     # ------------------------------------------------------------------

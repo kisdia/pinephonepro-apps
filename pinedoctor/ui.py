@@ -28,6 +28,7 @@ from .sudo_manager import SudoSession
 CATEGORY_FILTERS = [
     ("all", "All"),
     ("battery", "Battery"),
+    ("kernel", "Kernel"),
     ("modem", "Modem"),
     ("thermal", "Thermal"),
     ("memory", "Memory"),
@@ -61,9 +62,11 @@ class PineDoctorWindow(Adw.ApplicationWindow):
 
         self._build_ui()
         self.connect("close-request", self._on_close_request)
+        self.connect("notify::is-active", self._on_active_changed)
         self._refresh_root_button()
 
-        self._telem_timer_id = GLib.timeout_add_seconds(5, self._on_telemetry_tick)
+        if self.props.is_active:
+            self._telem_timer_id = GLib.timeout_add_seconds(5, self._on_telemetry_tick)
         self.run_scan_async()
 
     # ------------------------------------------------------------------
@@ -207,11 +210,11 @@ class PineDoctorWindow(Adw.ApplicationWindow):
         btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8, halign=Gtk.Align.CENTER)
         self.apply_user_btn = Gtk.Button(label="Apply User Fixes")
         self.apply_user_btn.add_css_class("suggested-action")
-        self.apply_user_btn.add_css_class("pill")
+        self.apply_user_btn.add_css_class("opt-pill")
         self.apply_user_btn.connect("clicked", lambda *_: self._apply_batch_fixes(requires_root=False))
 
         self.apply_root_btn = Gtk.Button(label="Apply Root Fixes")
-        self.apply_root_btn.add_css_class("pill")
+        self.apply_root_btn.add_css_class("opt-pill")
         self.apply_root_btn.connect("clicked", lambda *_: self._apply_batch_fixes(requires_root=True))
 
         btn_row.append(self.apply_user_btn)
@@ -273,6 +276,19 @@ class PineDoctorWindow(Adw.ApplicationWindow):
         self._suppress_filter = False
         self._category_filter = key
         self._render_diagnostic_lists()
+
+    def _on_active_changed(self, *_args) -> None:
+        if self._cleaned_up:
+            return
+        if self.props.is_active:
+            if self._telem_timer_id is None:
+                self._telem_timer_id = GLib.timeout_add_seconds(5, self._on_telemetry_tick)
+        elif self._telem_timer_id is not None:
+            try:
+                GLib.source_remove(self._telem_timer_id)
+            except Exception:
+                pass
+            self._telem_timer_id = None
 
     def _on_telemetry_tick(self) -> bool:
         if self._cleaned_up:

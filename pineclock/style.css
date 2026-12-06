@@ -1,0 +1,108 @@
+window.pineclock-window {
+    background-color: #0e121b;
+}
+
+.hero-card {
+    background-color: rgba(56, 189, 248, 0.08);
+    border: 1px solid rgba(56, 189, 248, 0.20);
+    border-radius: 14px;
+    padding: 8px 12px;
+}
+
+.hero-clock {
+    font-size: 26px;
+    font-weight: 800;
+    font-variant-numeric: tabular-nums;
+}
+
+.globe-frame {
+    border-radius: 16px;
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    background-color: #0a1020;
+}
+
+.clock-card {
+    background-color: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    border-radius: 12px;
+    padding: 8px 10px;
+}
+
+.city-clock-val {
+    font-size: 16px;
+    font-weight: 800;
+    color: #7dd3fc;
+    font-variant-numeric: tabular-nums;
+}
+
+.alarm-time {
+    font-size: 24px;
+    font-weight: 800;
+    font-variant-numeric: tabular-nums;
+}
+
+.big-dial-readout {
+    font-size: 28px;
+    font-weight: 800;
+    font-variant-numeric: tabular-nums;
+}
+
+.meta-line {
+    font-size: 11px;
+}
+
+.filter-chip {
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 3px 10px;
+}
+
+.preset-chip {
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 4px 8px;
+}
+
+.day-pill {
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    min-width: 28px;
+    min-height: 28px;
+    padding: 2px 6px;
+}
+
+.opt-pill {
+    border-radius: 999px;
+    padding: 6px 14px;
+    font-size: 13px;
+    font-weight: 700;
+}
+
+.task-done {
+    opacity: 0.55;
+    text-decoration-line: line-through;
+}
+
+.lap-fast {
+    color: #34c759;
+    font-weight: 700;
+}
+
+.lap-slow {
+    color: #ff9f0a;
+    font-weight: 700;
+}
+
+.compact-btn {
+    padding: 2px 4px;
+    min-width: 0;
+}
+
+.compact-icon {
+    padding: 4px;
+    min-width: 26px;
+    min-height: 26px;
+}

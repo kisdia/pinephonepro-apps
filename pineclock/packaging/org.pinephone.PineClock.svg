@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#1e1b4b"/>
+    </linearGradient>
+    <linearGradient id="globe" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0ea5e9"/>
+      <stop offset="55%" stop-color="#1d4ed8"/>
+      <stop offset="100%" stop-color="#0b132b"/>
+    </linearGradient>
+    <linearGradient id="ring" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#fde047"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+  </defs>
+  <rect x="6" y="6" width="116" height="116" rx="28" fill="url(#bg)" stroke="#38bdf8" stroke-opacity="0.55" stroke-width="3"/>
+  <circle cx="64" cy="64" r="40" fill="url(#globe)" stroke="url(#ring)" stroke-width="4.5"/>
+  <path d="M64 24 A40 40 0 0 0 64 104 A24 40 0 0 1 64 24 Z" fill="#fef08a" fill-opacity="0.22"/>
+  <circle cx="64" cy="64" r="24" fill="none" stroke="#93c5fd" stroke-opacity="0.28" stroke-width="2" stroke-dasharray="4 5"/>
+  <line x1="64" y1="64" x2="64" y2="39" stroke="#ffffff" stroke-width="5" stroke-linecap="round"/>
+  <line x1="64" y1="64" x2="83" y2="75" stroke="#fde047" stroke-width="4.5" stroke-linecap="round"/>
+  <circle cx="64" cy="64" r="5" fill="#ffffff"/>
+</svg>

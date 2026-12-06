@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=PineClock
+Comment=3D Day/Night Globe World Clock, Gentle Wake-Up Alarms, Tasks, Stopwatch & Timer
+Exec=/home/mobian/.local/bin/pineclock
+Icon=org.pinephone.PineClock
+Terminal=false
+Categories=Utility;Clock;GTK;
+Keywords=Clock;Alarm;World;Globe;Timer;Stopwatch;Tasks;Gentle;Wake;
+StartupNotify=true
+StartupWMClass=org.pinephone.PineClock
+X-Purism-FormFactor=Workstation;Mobile;

@@ -167,6 +167,12 @@ Fast, 100% offline GTK4 + Libadwaita PinePhone Pro documentation browser and ful
 - **Pre-Bundled Complete Reference (`pinedocs/data/bundled_docs.json.gz`)**: works completely offline out of the box with all 78+ sections of official PINE64 Single-Page documentation (`pine64.org/documentation/PinePhone_Pro/_full/`), PINE64 Wiki hardware/modem/AT/VoLTE/GPS guides, Tow-Boot SPI & USB recovery docs, megi's (`xnux.eu`) EG25-G power sequence docs, plus curated guides for **Mobian**, **Building `linux-rockchip` & mainline kernels**, **RK3399S/RK818/FUSB302/brcmfmac/IMX258 drivers**, **complete firmware matrix & RPi `bluez-firmware` compatibility guard**, **DIP privacy switches (1–6)**, and local repo docs
 - **Instant SQLite FTS5 Search & Native Reader**: BM25-ranked instant prefix search with highlighted context snippets, category filter chips, `A-`/`A+` zoom, in-article Find highlight, bookmarks, Prev/Next chapter navigation, horizontally scrollable hardware tables, one-tap Copy on every command block, and optional online sync without ever overwriting local docs when offline
 
+### 24. PineClock (`org.pinephone.PineClock`)
+Mobile-first GTK4 + Libadwaita World Clock, Gentle Wake-Up Alarms, Tasks, Stopwatch & Timer powered by an offline 3D **globe.gl** WebGL globe (`pineclock/assets/`):
+- **3D Day/Night Globe World Clock**: interactive `globe.gl` Earth blending day terrain, warm twilight terminator, and glowing city lights (`earth-day.jpg` + `earth-night.jpg`) computed from live subsolar coordinates (`solar.py`), with a `-12h … +12h` solar preview scrub slider and editable city list (70+ built-in cities + custom coordinates/timezones)
+- **Alarms & Gentle Wake-Up (`audio.py`)**: 10 procedural PipeWire/PCM alarm tones (*Sunrise Harp*, *Tibetan Bowl*, *Ocean Chimes*, *Forest Dawn*, *Crystal Marimba*, *Cosmic Pulse*, *Classic Bell*, *Digital Radar*, *Beacon Alert*, *Zen Piano*) with multi-stage **Gentle Wake-Up** that gradually ramps both volume and harmonic brightness/harshness over `30s–5m` (plus 12s test ramp & snooze/haptics)
+- **Tasks, Stopwatch & Timer**: quick-add tasks with priorities, due times & reminders; high-precision Cairo sweep Stopwatch with Fastest/Slowest lap detection; and Cairo countdown Timer with quick presets and selectable completion tone
+
 ## Documentation, Proposals & Kernel Patches
 
 - **Changelog**: [`CHANGELOG.md`](CHANGELOG.md) — detailed log of recent app, game, UI, and shell additions.
@@ -198,7 +204,7 @@ chmod +x install.sh
 ./install.sh
 ```
 
-Then launch `PineCamera`, `PineNav`, `Nextcloud`, `Nextcloud Talk`, `VPN & Hotspot`, `PineTube`, `PineIDE`, `PineMail`, `PineCal`, `PineWhatsApp`, `PineBrowse`, `PineDoctor`, `Trip.com`, `PineFit`, `PineGuard`, `PineNews`, `PineNotes`, `PineTerm`, `PineShark`, `PineContacts`, `PineCall`, `PineStyle`, `PineDocs`, `SHARDLINE`, or `PinePoint` from Phosh or via CLI (`pinecamera`, `pinenav`, `pinecloud`, `pinetalk`, `pinenet`, `pinetube`, `pineide`, `pinemail`, `pinecal`, `pinewhatsapp`, `pinebrowse`, `pinedoctor`, `pinetrip`, `pinefit`, `pineguard`, `pinenews`, `pinenotes`, `pineterm`, `pineshark`, `pinecontacts`, `pinecall`, `pinestyle`, `pinedocs`, `shardline`, `pinepoint`). See [`DEPLOYMENT.md`](DEPLOYMENT.md) for a full new-phone walkthrough.
+Then launch `PineCamera`, `PineNav`, `Nextcloud`, `Nextcloud Talk`, `VPN & Hotspot`, `PineTube`, `PineIDE`, `PineMail`, `PineCal`, `PineWhatsApp`, `PineBrowse`, `PineDoctor`, `Trip.com`, `PineFit`, `PineGuard`, `PineNews`, `PineNotes`, `PineTerm`, `PineShark`, `PineContacts`, `PineCall`, `PineStyle`, `PineDocs`, `PineClock`, `SHARDLINE`, or `PinePoint` from Phosh or via CLI (`pinecamera`, `pinenav`, `pinecloud`, `pinetalk`, `pinenet`, `pinetube`, `pineide`, `pinemail`, `pinecal`, `pinewhatsapp`, `pinebrowse`, `pinedoctor`, `pinetrip`, `pinefit`, `pineguard`, `pinenews`, `pinenotes`, `pineterm`, `pineshark`, `pinecontacts`, `pinecall`, `pinestyle`, `pinedocs`, `pineclock`, `shardline`, `pinepoint`). See [`DEPLOYMENT.md`](DEPLOYMENT.md) for a full new-phone walkthrough.
 
 ---
 

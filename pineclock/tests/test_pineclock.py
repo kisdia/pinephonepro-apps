@@ -1,0 +1,231 @@
+"""Unit and headless Wayland GTK4 integration tests for PineClock."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+
+import numpy as np
+import site
+
+from pineclock.audio import ALARM_TONES, synthesize_tone_chunk, write_wav_bytes
+from pineclock.solar import day_phase, solar_elevation_deg, subsolar_point
+from pineclock.storage import AlarmItem, CityItem, ClockState, TaskItem, default_state, load_state, save_state
+
+
+class PineClockCoreTests(unittest.TestCase):
+    def test_solar_subsolar_and_day_night_cycle(self) -> None:
+        # June solstice around 12:00 UTC: sun near Tropic of Cancer, noon near 0 deg lng
+        jun_noon = datetime(2026, 6, 21, 12, 0, tzinfo=timezone.utc)
+        lat, lng = subsolar_point(jun_noon)
+        self.assertGreater(lat, 20.0)
+        self.assertLessEqual(lat, 23.6)
+        self.assertAlmostEqual(lng, 0.0, delta=2.0)
+
+        self.assertEqual(day_phase(51.5, 0.0, jun_noon), "day")
+        self.assertEqual(day_phase(-20.0, 180.0, jun_noon), "night")
+        self.assertGreater(solar_elevation_deg(lat, lng, jun_noon), 85.0)
+        anti_lng = (lng % 360.0) - 180.0
+        self.assertLess(solar_elevation_deg(-lat, anti_lng, jun_noon), -85.0)
+
+        # December solstice around 12:00 UTC: southern hemisphere summer
+        dec_noon = datetime(2026, 12, 21, 12, 0, tzinfo=timezone.utc)
+        lat_dec, _ = subsolar_point(dec_noon)
+        self.assertLess(lat_dec, -20.0)
+        self.assertGreaterEqual(lat_dec, -23.6)
+
+    def test_storage_roundtrip_alarms_tasks_and_cities(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            state_p = Path(tmp) / "state.json"
+            st = default_state()
+            st.cities.append(
+                CityItem(id="c-reyk", name="Reykjavik", country="Iceland", tz="Atlantic/Reykjavik", lat=64.15, lng=-21.94)
+            )
+            al = AlarmItem(
+                id="a-test",
+                hour=6,
+                minute=30,
+                label="Workout",
+                enabled=True,
+                days=[0, 2, 4],  # Mon, Wed, Fri
+                tone_id="sunrise_harp",
+                gentle_wake=True,
+                gentle_duration_sec=180,
+                max_volume_pct=90,
+            )
+            st.alarms.append(al)
+            st.tasks.append(
+                TaskItem(id="t-test", title="Charge PinePhone", due_time="21:00", priority="high", remind=True)
+            )
+            save_state(st, state_p)
+
+            mode = stat.S_IMODE(state_p.stat().st_mode)
+            self.assertEqual(mode, 0o600)
+
+            loaded = load_state(state_p)
+            self.assertTrue(any(c.name == "Reykjavik" for c in loaded.cities))
+            self.assertTrue(any(a.id == "a-test" and a.gentle_wake and a.gentle_duration_sec == 180 for a in loaded.alarms))
+            self.assertTrue(any(t.title == "Charge PinePhone" and t.remind for t in loaded.tasks))
+
+            # Verify next_trigger picks Monday when Sunday night
+            sun_night = datetime(2026, 12, 6, 22, 0)  # Dec 6, 2026 is Sunday (weekday=6)
+            nxt = al.next_trigger(sun_night)
+            self.assertIsNotNone(nxt)
+            self.assertEqual((nxt.year, nxt.month, nxt.day, nxt.hour, nxt.minute), (2026, 12, 7, 6, 30))
+
+    def test_procedural_tones_and_gentle_wake_intensity_ramp(self) -> None:
+        self.assertGreaterEqual(len(ALARM_TONES), 10)
+        for tid, _name, _desc in ALARM_TONES:
+            samples = synthesize_tone_chunk(tid, duration_sec=0.8, intensity=0.8, volume=0.8)
+            rms = float(np.sqrt(np.mean(samples ** 2)))
+            self.assertGreater(rms, 0.02, f"Tone {tid} produced nearly silent signal")
+            wav = write_wav_bytes(samples)
+            self.assertTrue(wav.startswith(b"RIFF"))
+            self.assertIn(b"WAVEfmt ", wav[:48])
+
+        # Gentle wake-up progression: soft/warm -> loud/bright/assertive
+        levels = [(0.05, 0.12), (0.50, 0.50), (1.00, 0.90)]
+        rms_vals = []
+        centroids = []
+        sr = 22050
+        for inten, vol in levels:
+            sig = synthesize_tone_chunk("sunrise_harp", duration_sec=1.5, intensity=inten, volume=vol, sample_rate=sr)
+            rms_vals.append(float(np.sqrt(np.mean(sig ** 2))))
+            spec = np.abs(np.fft.rfft(sig)) + 1e-12
+            freqs = np.fft.rfftfreq(len(sig), d=1.0 / sr)
+            centroids.append(float(np.sum(freqs * spec) / np.sum(spec)))
+
+        self.assertLess(rms_vals[0], rms_vals[1])
+        self.assertLess(rms_vals[1], rms_vals[2])
+        self.assertLess(centroids[0], centroids[2], "Expected higher harmonic brightness/intensity at end of gentle wake ramp")
+
+
+@unittest.skipUnless(shutil.which("phoc"), "phoc required for Wayland GTK4 UI integration test")
+class PineClockHeadlessUITests(unittest.TestCase):
+    def test_all_five_tabs_360px_globe_alarms_tasks_stopwatch_timer(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_home:
+            script = """
+import os, sys, time
+from pathlib import Path
+sys.path.insert(0, os.environ["PINECLOCK_ROOT"])
+import gi
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+from gi.repository import GLib, Gtk
+from pineclock.audio import AlarmPlayer
+from pineclock.ui import PineClockApp
+
+class DummyPlayer(AlarmPlayer):
+    def start_alarm(self, *a, **kw): pass
+    def preview_tone(self, *a, **kw): pass
+    def test_gentle_ramp(self, *a, **kw): pass
+    def stop(self): pass
+
+class TestApp(PineClockApp):
+    def __init__(self):
+        super().__init__(state_path=Path(os.environ["HOME"]) / "clock_state.json", player=DummyPlayer())
+        self.set_application_id("org.pinephone.PineClock.UITest")
+
+    def do_activate(self):
+        super().do_activate()
+        win = self.get_active_window()
+        step = {"n": 0}
+
+        def tick():
+            n = step["n"]
+            step["n"] += 1
+            if n == 0:
+                min_w = win.measure(Gtk.Orientation.HORIZONTAL, -1)[0]
+                assert min_w <= 360, f"World tab width > 360px: {min_w}"
+                win.scrub_scale.set_value(4.5)
+                win.view_stack.set_visible_child_name("alarms")
+                return True
+            if n == 1:
+                min_w = win.measure(Gtk.Orientation.HORIZONTAL, -1)[0]
+                assert min_w <= 360, f"Alarms tab width > 360px: {min_w}"
+                win.open_alarm_dialog(None)
+                return True
+            if n == 2:
+                dlg = win.get_visible_dialog()
+                if dlg is not None:
+                    dlg.close()
+                win.view_stack.set_visible_child_name("tasks")
+                return True
+            if n == 3:
+                win.task_quick_entry.set_text("Verify PineClock offline")
+                win._quick_add_task()
+                assert len(win.state.tasks) == 1
+                win._on_task_done_toggled(Gtk.CheckButton(active=True), win.state.tasks[0].id)
+                assert win.state.tasks[0].done
+                win.view_stack.set_visible_child_name("stopwatch")
+                return True
+            if n == 4:
+                win._toggle_stopwatch()
+                time.sleep(0.05)
+                win._record_lap()
+                assert len(win._sw_laps) == 1
+                win._reset_stopwatch()
+                assert len(win._sw_laps) == 0
+                win.view_stack.set_visible_child_name("timer")
+                return True
+            if n == 5:
+                win._set_timer_duration(90)
+                win._toggle_timer()
+                assert win._tm_running
+                win._reset_timer()
+                assert not win._tm_running
+                min_w = win.measure(Gtk.Orientation.HORIZONTAL, -1)[0]
+                assert min_w <= 360, f"Timer tab width > 360px: {min_w}"
+                print("PINECLOCK_UI_OK", flush=True)
+                self.quit_cleanly()
+                return False
+            self.quit_cleanly()
+            return False
+
+        GLib.timeout_add(160, tick)
+        GLib.timeout_add(14000, lambda: (print("UI_TIMEOUT", flush=True), self.quit_cleanly(), False)[2])
+
+sys.exit(TestApp().run([]))
+"""
+            env = {k: v for k, v in os.environ.items() if k != "WEBKIT_DISABLE_DMABUF_RENDERER"}
+            env["HOME"] = tmp_home
+            env["WLR_BACKENDS"] = "headless"
+            env["WLR_LIBINPUT_NO_DEVICES"] = "1"
+            repo_root = str(Path(__file__).resolve().parents[2])
+            user_site = site.getusersitepackages()
+            env["PINECLOCK_ROOT"] = repo_root
+            env["PYTHONPATH"] = f"{repo_root}:{user_site}"
+
+            with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as tf:
+                tf.write(script)
+                sp = tf.name
+            try:
+                proc = subprocess.run(
+                    ["phoc", "-E", f"{sys.executable} -X faulthandler {sp}"],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=25.0,
+                )
+            finally:
+                try:
+                    os.unlink(sp)
+                except OSError:
+                    pass
+
+            combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+            self.assertEqual(proc.returncode, 0, f"PineClock UI test failed:\n{combined}")
+            self.assertIn("PINECLOCK_UI_OK", combined)
+            self.assertNotIn("Failed to set text", combined)
+            self.assertNotIn("UI_TIMEOUT", combined)
+
+
+if __name__ == "__main__":
+    unittest.main()

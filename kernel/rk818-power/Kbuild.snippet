@@ -1,0 +1,3 @@
+# Appended to drivers/power/supply/Makefile by kernel/build.sh
+obj-$(CONFIG_CHARGER_RK818_POWER)	+= rk818-power.o
+rk818-power-y				:= rk818_power_drv.o rk818_gauge.o

@@ -1,0 +1,15 @@
+config CHARGER_RK818_POWER
+	tristate "RK818 charger and fuel gauge (rewritten driver)"
+	depends on MFD_RK8XX && !CHARGER_RK818
+	help
+	  Charger and fuel gauge driver for the RK818 PMIC, replacing the
+	  vendor-derived rk818_battery and rk818_charger drivers
+	  (CHARGER_RK818). It registers the same "rk818-battery" and
+	  "rk818-usb" power supplies.
+
+	  The battery is described with the standard "monitored-battery"
+	  device tree binding, including an OCV table.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called rk818-power.
+

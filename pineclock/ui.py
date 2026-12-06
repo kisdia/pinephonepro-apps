@@ -21,7 +21,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 from . import APP_ID, APP_NAME
 from .audio import ALARM_TONE_LABELS, ALARM_TONES, AlarmPlayer
 from .globe_view import GlobeWidget
-from .solar import day_phase, subsolar_point
+from .solar import day_phase, subsolar_point, sunrise_sunset
 from .storage import (
     CITY_CATALOG,
     WEEKDAY_SHORT,
@@ -110,7 +110,6 @@ class PineClockWindow(Adw.ApplicationWindow):
         self._cleaned_up = False
         self._tick_id: Optional[int] = None
         self._sw_tick_id: Optional[int] = None
-        self._globe_offset_hours = 0.0
         self._last_world_push_minute = ""
         self._fired_alarm_keys: set[str] = set()
         self._ringing_dialog: Optional[Adw.Dialog] = None
@@ -207,16 +206,25 @@ class PineClockWindow(Adw.ApplicationWindow):
         )
 
         # Compact Local Hero
-        hero = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        hero = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         hero.add_css_class("hero-card")
         hero_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1, hexpand=True)
         self.local_time_lbl = Gtk.Label(label="--:--:--", xalign=0)
         self.local_time_lbl.add_css_class("hero-clock")
-        self.local_date_lbl = Gtk.Label(label="", xalign=0, wrap=True)
+        self.local_date_lbl = Gtk.Label(label="", xalign=0, ellipsize=3)
         self.local_date_lbl.add_css_class("dim-label")
         self.local_date_lbl.add_css_class("meta-line")
         hero_col.append(self.local_time_lbl)
         hero_col.append(self.local_date_lbl)
+
+        self.reset_globe_btn = Gtk.Button(
+            icon_name="view-restore-symbolic",
+            tooltip_text="Reset Globe View",
+        )
+        self.reset_globe_btn.add_css_class("pill")
+        self.reset_globe_btn.add_css_class("compact-icon")
+        self.reset_globe_btn.set_valign(Gtk.Align.CENTER)
+        self.reset_globe_btn.connect("clicked", lambda *_: self._on_reset_globe_view())
 
         add_city_btn = Gtk.Button(label="+ City")
         add_city_btn.add_css_class("suggested-action")
@@ -224,32 +232,13 @@ class PineClockWindow(Adw.ApplicationWindow):
         add_city_btn.set_valign(Gtk.Align.CENTER)
         add_city_btn.connect("clicked", lambda *_: self.open_add_city_dialog())
         hero.append(hero_col)
+        hero.append(self.reset_globe_btn)
         hero.append(add_city_btn)
         outer.append(hero)
 
         # 3D globe.gl WebGL World Globe
         self.globe = GlobeWidget()
         outer.append(self.globe)
-
-        # Day/Night Time Scrub Slider
-        scrub_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        scrub_card.add_css_class("clock-card")
-        scrub_top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        self.scrub_lbl = Gtk.Label(label="Solar Time: Live Now", xalign=0, hexpand=True)
-        self.scrub_lbl.add_css_class("meta-line")
-        live_btn = Gtk.Button(label="Live")
-        live_btn.add_css_class("flat")
-        live_btn.connect("clicked", lambda *_: self._reset_globe_scrub())
-        scrub_top.append(self.scrub_lbl)
-        scrub_top.append(live_btn)
-        scrub_card.append(scrub_top)
-
-        self.scrub_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, -12.0, 12.0, 0.5)
-        self.scrub_scale.set_value(0.0)
-        self.scrub_scale.set_draw_value(False)
-        self.scrub_scale.connect("value-changed", self._on_scrub_changed)
-        scrub_card.append(self.scrub_scale)
-        outer.append(scrub_card)
 
         # Cities List
         self.cities_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
@@ -499,20 +488,11 @@ class PineClockWindow(Adw.ApplicationWindow):
         should_pause = self._cleaned_up or (not on_world) or (not self.props.is_active)
         self.globe.set_paused(should_pause)
 
-    def _reset_globe_scrub(self) -> None:
-        self.scrub_scale.set_value(0.0)
+    def _on_reset_globe_view(self) -> None:
+        self.globe.reset_view()
+        self._toast("Globe view reset")
 
-    def _on_scrub_changed(self, scale: Gtk.Scale) -> None:
-        val = round(scale.get_value() * 2.0) / 2.0
-        self._globe_offset_hours = val
-        if abs(val) < 0.01:
-            self.scrub_lbl.set_text("Solar Time: Live Now")
-        else:
-            sign = "+" if val > 0 else ""
-            self.scrub_lbl.set_text(f"Solar Preview: {sign}{val:g}h offset")
-        self._update_world_times(force_globe=True)
-
-    def _city_time_info(self, city: CityItem, dt_utc: datetime) -> tuple[str, str, str, str]:
+    def _city_time_info(self, city: CityItem, dt_utc: datetime) -> tuple[str, str, str, str, str, str]:
         try:
             tz = zoneinfo.ZoneInfo(city.tz)
         except Exception:
@@ -530,19 +510,20 @@ class PineClockWindow(Adw.ApplicationWindow):
         elif day_diff == -1:
             diff_str += " · Yesterday"
         phase = day_phase(city.lat, city.lng, dt_utc)
-        return local_city.strftime("%H:%M"), local_city.strftime("%a %b %d"), diff_str, phase
+        sr_s, ss_s = sunrise_sunset(city.lat, city.lng, dt_utc, city.tz)
+        return local_city.strftime("%H:%M"), local_city.strftime("%a %b %d"), diff_str, phase, sr_s, ss_s
 
     def _update_world_times(self, *, force_globe: bool = False) -> None:
         now_local = datetime.now()
         self.local_time_lbl.set_text(now_local.strftime("%H:%M:%S"))
         self.local_date_lbl.set_text(now_local.strftime("%A, %d %B %Y · %Z"))
 
-        dt_utc = datetime.now(timezone.utc) + timedelta(hours=self._globe_offset_hours)
+        dt_utc = datetime.now(timezone.utc)
         sun_lat, sun_lng = subsolar_point(dt_utc)
 
         globe_cities = []
         for city in self.state.cities:
-            hhmm, date_s, diff_s, phase = self._city_time_info(city, dt_utc)
+            hhmm, date_s, diff_s, phase, sr_s, ss_s = self._city_time_info(city, dt_utc)
             globe_cities.append(
                 {
                     "id": city.id,
@@ -559,6 +540,7 @@ class PineClockWindow(Adw.ApplicationWindow):
                 icon = "☀" if phase == "day" else ("◐" if phase == "twilight" else "☾")
                 lbls[0].set_text(f"{icon} {hhmm}")
                 lbls[1].set_text(f"{date_s} · {diff_s}")
+                lbls[2].set_text(f"↑ {sr_s}  ↓ {ss_s}")
 
         min_key = dt_utc.strftime("%Y-%m-%d %H:%M")
         if force_globe or min_key != self._last_world_push_minute:
@@ -567,8 +549,8 @@ class PineClockWindow(Adw.ApplicationWindow):
 
     def _render_cities(self) -> None:
         self._clear_box(self.cities_list)
-        self._city_row_labels: Dict[str, tuple[Gtk.Label, Gtk.Label]] = {}
-        dt_utc = datetime.now(timezone.utc) + timedelta(hours=self._globe_offset_hours)
+        self._city_row_labels: Dict[str, tuple[Gtk.Label, Gtk.Label, Gtk.Label]] = {}
+        dt_utc = datetime.now(timezone.utc)
 
         if not self.state.cities:
             empty = Gtk.Label(label="No cities added yet. Tap '+ City' to populate the globe.", xalign=0, wrap=True)
@@ -577,7 +559,7 @@ class PineClockWindow(Adw.ApplicationWindow):
             return
 
         for idx, city in enumerate(self.state.cities):
-            hhmm, date_s, diff_s, phase = self._city_time_info(city, dt_utc)
+            hhmm, date_s, diff_s, phase, sr_s, ss_s = self._city_time_info(city, dt_utc)
             icon = "☀" if phase == "day" else ("◐" if phase == "twilight" else "☾")
 
             card = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
@@ -596,8 +578,11 @@ class PineClockWindow(Adw.ApplicationWindow):
             sub_lbl = Gtk.Label(label=f"{city.country or city.tz}", xalign=0, ellipsize=3)
             sub_lbl.add_css_class("dim-label")
             sub_lbl.add_css_class("meta-line")
+            sun_lbl = Gtk.Label(label=f"↑ {sr_s}  ↓ {ss_s}", xalign=0, ellipsize=3)
+            sun_lbl.add_css_class("sun-times")
             info_col.append(name_lbl)
             info_col.append(sub_lbl)
+            info_col.append(sun_lbl)
             focus_btn.set_child(info_col)
             card.append(focus_btn)
 
@@ -610,7 +595,7 @@ class PineClockWindow(Adw.ApplicationWindow):
             time_col.append(t_lbl)
             time_col.append(d_lbl)
             card.append(time_col)
-            self._city_row_labels[city.id] = (t_lbl, d_lbl)
+            self._city_row_labels[city.id] = (t_lbl, d_lbl, sun_lbl)
 
             up_b = Gtk.Button(icon_name="go-up-symbolic", tooltip_text="Move Up")
             up_b.add_css_class("flat")

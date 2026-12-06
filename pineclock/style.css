@@ -51,6 +51,12 @@ window.pineclock-window {
     font-size: 11px;
 }
 
+.sun-times {
+    font-size: 11px;
+    color: #fcd34d;
+    font-variant-numeric: tabular-nums;
+}
+
 .filter-chip {
     border-radius: 999px;
     font-size: 11px;

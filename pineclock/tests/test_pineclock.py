@@ -17,7 +17,7 @@ import site
 
 from pineclock.audio import ALARM_TONES, synthesize_tone_chunk, write_wav_bytes
 from pineclock.globe_view import _build_globe_html
-from pineclock.solar import day_phase, solar_elevation_deg, subsolar_point
+from pineclock.solar import day_phase, solar_elevation_deg, subsolar_point, sunrise_sunset
 from pineclock.storage import AlarmItem, CityItem, ClockState, TaskItem, default_state, load_state, save_state
 
 
@@ -41,6 +41,20 @@ class PineClockCoreTests(unittest.TestCase):
         lat_dec, _ = subsolar_point(dec_noon)
         self.assertLess(lat_dec, -20.0)
         self.assertGreaterEqual(lat_dec, -23.6)
+
+        # Sunrise & Sunset sanity checks
+        sr_lon, ss_lon = sunrise_sunset(51.5074, -0.1278, dec_noon, "Europe/London")
+        self.assertRegex(sr_lon, r"^0[78]:\d{2}$")
+        self.assertRegex(ss_lon, r"^1[56]:\d{2}$")
+
+        sr_tyo, ss_tyo = sunrise_sunset(35.6762, 139.6503, jun_noon, "Asia/Tokyo")
+        self.assertRegex(sr_tyo, r"^0[45]:\d{2}$")
+        self.assertRegex(ss_tyo, r"^1[89]:\d{2}$")
+
+        sr_arc_jun, _ = sunrise_sunset(78.0, 15.0, jun_noon, "Arctic/Longyearbyen")
+        self.assertEqual(sr_arc_jun, "Polar Day")
+        sr_arc_dec, _ = sunrise_sunset(78.0, 15.0, dec_noon, "Arctic/Longyearbyen")
+        self.assertEqual(sr_arc_dec, "Polar Night")
 
     def test_storage_roundtrip_alarms_tasks_and_cities(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -167,12 +181,15 @@ class TestApp(PineClockApp):
                 (function() {
                   const badge = document.getElementById('hudBadge');
                   const c = document.querySelector('#globeViz canvas');
+                  const dbg = (window.__pineGlobeDebug ? window.__pineGlobeDebug() : {});
                   return JSON.stringify({
                     typeofGlobe: typeof Globe,
                     badge: badge ? badge.textContent : '',
                     hasCanvas: !!c,
                     canvasW: c ? c.width : 0,
-                    canvasH: c ? c.height : 0
+                    canvasH: c ? c.height : 0,
+                    hasNight: !!dbg.hasNight,
+                    shaderCompiled: !!dbg.shaderCompiled
                   });
                 })()
                 '''
@@ -180,7 +197,13 @@ class TestApp(PineClockApp):
                     import json as _json
                     try:
                         info = _json.loads(v.evaluate_javascript_finish(res).to_string())
-                        if info.get("hasCanvas") and info.get("canvasW", 0) > 100 and "3D Day/Night Globe" in info.get("badge", ""):
+                        if (
+                            info.get("hasCanvas")
+                            and info.get("canvasW", 0) > 100
+                            and "3D Day/Night Globe" in info.get("badge", "")
+                            and info.get("hasNight")
+                            and info.get("shaderCompiled")
+                        ):
                             step["globe_done"] = True
                         elif step["globe_polls"] >= 20:
                             step["globe_err"] = f"3D Globe did not become ready: {info}"
@@ -199,7 +222,9 @@ class TestApp(PineClockApp):
                         raise AssertionError("Timed out waiting for 3D Day/Night Globe ready state")
                     step["n"] = 0
                     return True
-                win.scrub_scale.set_value(4.5)
+                assert win.reset_globe_btn is not None
+                win._on_reset_globe_view()
+                assert not hasattr(win, "scrub_scale")
                 win.view_stack.set_visible_child_name("alarms")
                 step["n"] = 2
                 return True

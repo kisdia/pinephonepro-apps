@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import math
-from datetime import datetime, timezone
+import zoneinfo
+from datetime import datetime, timedelta, timezone
 from typing import Tuple
 
 
@@ -66,3 +67,56 @@ def day_phase(lat: float, lng: float, dt_utc: datetime) -> str:
     if alt >= -12.0:
         return "twilight"
     return "night"
+
+
+def sunrise_sunset(lat: float, lng: float, dt_utc: datetime, tz_name: str) -> Tuple[str, str]:
+    """Compute local ('HH:MM', 'HH:MM') sunrise & sunset using NOAA 90.833 deg zenith."""
+    if dt_utc.tzinfo is None:
+        dt = dt_utc.replace(tzinfo=timezone.utc)
+    else:
+        dt = dt_utc.astimezone(timezone.utc)
+    try:
+        tz = zoneinfo.ZoneInfo(tz_name)
+    except Exception:
+        tz = timezone.utc
+
+    local_dt = dt.astimezone(tz)
+    doy = local_dt.timetuple().tm_yday
+    gamma = (2.0 * math.pi / 365.0) * (doy - 1)
+    eqtime_min = 229.18 * (
+        0.000075
+        + 0.001868 * math.cos(gamma)
+        - 0.032077 * math.sin(gamma)
+        - 0.014615 * math.cos(2.0 * gamma)
+        - 0.040849 * math.sin(2.0 * gamma)
+    )
+    decl_rad = (
+        0.006918
+        - 0.399912 * math.cos(gamma)
+        + 0.070257 * math.sin(gamma)
+        - 0.006758 * math.cos(2.0 * gamma)
+        + 0.000907 * math.sin(2.0 * gamma)
+        - 0.002697 * math.cos(3.0 * gamma)
+        + 0.00148 * math.sin(3.0 * gamma)
+    )
+
+    phi = math.radians(max(-89.9, min(89.9, lat)))
+    denom = math.cos(phi) * math.cos(decl_rad)
+    if abs(denom) < 1e-9:
+        return ("Polar Day", "—") if (lat * math.degrees(decl_rad)) >= 0 else ("Polar Night", "—")
+
+    cos_ha = (math.cos(math.radians(90.833)) - math.sin(phi) * math.sin(decl_rad)) / denom
+    if cos_ha < -1.0:
+        return "Polar Day", "—"
+    if cos_ha > 1.0:
+        return "Polar Night", "—"
+
+    ha_deg = math.degrees(math.acos(cos_ha))
+    noon_utc_min = 720.0 - 4.0 * lng - eqtime_min
+    sunrise_utc_min = noon_utc_min - 4.0 * ha_deg
+    sunset_utc_min = noon_utc_min + 4.0 * ha_deg
+
+    utc_midnight = datetime(local_dt.year, local_dt.month, local_dt.day, tzinfo=timezone.utc)
+    sr_local = (utc_midnight + timedelta(minutes=sunrise_utc_min)).astimezone(tz)
+    ss_local = (utc_midnight + timedelta(minutes=sunset_utc_min)).astimezone(tz)
+    return sr_local.strftime("%H:%M"), ss_local.strftime("%H:%M")

@@ -107,6 +107,8 @@ def _build_globe_html() -> str:
   const badge = document.getElementById('hudBadge');
 
   let world = null;
+  let nightImg = null;
+  let nightImgLoaded = false;
   let nightTex = null;
   let nightReady = false;
   let globeReady = false;
@@ -118,6 +120,36 @@ def _build_globe_html() -> str:
     focusId: null,
     paused: false
   };
+
+  function preloadNightImage() {
+    if (nightImg) return;
+    nightImg = new Image();
+    nightImg.crossOrigin = 'anonymous';
+    nightImg.onload = function() {
+      nightImgLoaded = true;
+      attachNightTexture();
+    };
+    nightImg.src = 'pineclock://app/earth-night.jpg';
+  }
+
+  function attachNightTexture() {
+    if (!world || !nightImgLoaded || !nightImg || nightTex) return;
+    const mat = typeof world.globeMaterial === 'function' ? world.globeMaterial() : null;
+    if (!mat || !mat.map) return;
+    const TexCtor = mat.map.constructor;
+    nightTex = new TexCtor(nightImg);
+    nightTex.colorSpace = mat.map.colorSpace;
+    nightTex.flipY = mat.map.flipY;
+    nightTex.generateMipmaps = false;
+    nightTex.minFilter = mat.map.minFilter;
+    nightTex.magFilter = mat.map.magFilter;
+    nightTex.needsUpdate = true;
+    nightReady = true;
+    if (shaderRef && shaderRef.uniforms) {
+      shaderRef.uniforms.uNightTex.value = nightTex;
+      shaderRef.uniforms.uHasNight.value = 1.0;
+    }
+  }
 
   function vecForGeo(lat, lng) {
     if (world && typeof world.getCoords === 'function') {
@@ -148,23 +180,9 @@ def _build_globe_html() -> str:
     if (!mat || mat._pineDayNightApplied) return;
     mat._pineDayNightApplied = true;
 
-    const nightImg = new Image();
-    nightImg.crossOrigin = 'anonymous';
-    nightImg.onload = function() {
-      if (mat.map && typeof mat.map.clone === 'function') {
-        nightTex = mat.map.clone();
-        nightTex.image = nightImg;
-        nightTex.needsUpdate = true;
-        nightReady = true;
-        if (shaderRef && shaderRef.uniforms) {
-          shaderRef.uniforms.uNightTex.value = nightTex;
-          shaderRef.uniforms.uHasNight.value = 1.0;
-        }
-      }
-    };
-    nightImg.src = 'pineclock://app/earth-night.jpg';
+    attachNightTexture();
 
-    mat.customProgramCacheKey = function() { return 'pineclock-day-night-v1'; };
+    mat.customProgramCacheKey = function() { return 'pineclock-day-night-v2'; };
     mat.onBeforeCompile = function(shader) {
       const v = vecForGeo(state.sunLat, state.sunLng);
       const len = Math.hypot(v.x, v.y, v.z) || 1;
@@ -173,36 +191,42 @@ def _build_globe_html() -> str:
       shader.vertexShader = shader.vertexShader
         .replace(
           '#include <common>',
-          '#include <common>\nvarying vec3 vPineObjNormal;\nvarying vec2 vPineUv;'
+          '#include <common>\nvarying vec3 vPineWorldNormal;\nvarying vec2 vPineUv;'
         )
         .replace(
           '#include <beginnormal_vertex>',
-          '#include <beginnormal_vertex>\nvPineObjNormal = normalize(normal);\nvPineUv = uv;'
+          '#include <beginnormal_vertex>\nvPineWorldNormal = normalize(mat3(modelMatrix) * normal);\nvPineUv = uv;'
         );
 
       shader.fragmentShader = shader.fragmentShader
         .replace(
           '#include <common>',
-          '#include <common>\nuniform sampler2D uNightTex;\nuniform float uHasNight;\nuniform vec3 uSunDir;\nvarying vec3 vPineObjNormal;\nvarying vec2 vPineUv;'
+          '#include <common>\nuniform sampler2D uNightTex;\nuniform float uHasNight;\nuniform vec3 uSunDir;\nvarying vec3 vPineWorldNormal;\nvarying vec2 vPineUv;'
         )
         .replace(
           '#include <dithering_fragment>',
           `
-          float pineNdotL = dot(normalize(vPineObjNormal), normalize(uSunDir));
-          float pineDayMix = smoothstep(-0.12, 0.14, pineNdotL);
-          float pineTwilight = smoothstep(-0.22, -0.02, pineNdotL) * (1.0 - smoothstep(-0.02, 0.16, pineNdotL));
-          vec3 pineNightCol = (uHasNight > 0.5)
-            ? texture2D(uNightTex, vPineUv).rgb * 1.45
-            : gl_FragColor.rgb * 0.16;
-          vec3 pineDayCol = gl_FragColor.rgb * 1.08 + vec3(0.02, 0.03, 0.05);
+          float pineNdotL = dot(normalize(vPineWorldNormal), normalize(uSunDir));
+          float pineDayMix = smoothstep(-0.10, 0.12, pineNdotL);
+          float pineTwilight = smoothstep(-0.16, -0.02, pineNdotL) * (1.0 - smoothstep(-0.02, 0.10, pineNdotL));
+          #ifdef USE_MAP
+          vec3 pineDayTex = texture2D(map, vPineUv).rgb;
+          #else
+          vec3 pineDayTex = gl_FragColor.rgb;
+          #endif
+          vec3 pineDayCol = pineDayTex * (0.42 + 0.78 * max(pineNdotL, 0.0));
+          vec3 rawNight = (uHasNight > 0.5) ? texture2D(uNightTex, vPineUv).rgb : vec3(0.0);
+          float cityLuma = max(rawNight.r, max(rawNight.g, rawNight.b));
+          float lightMask = smoothstep(0.06, 0.30, cityLuma);
+          vec3 cityLights = pow(max(rawNight, vec3(0.001)), vec3(0.72)) * vec3(2.8, 2.25, 1.35) * lightMask;
+          vec3 pineNightCol = pineDayTex * vec3(0.045, 0.065, 0.11) + cityLights;
           vec3 pineBlended = mix(pineNightCol, pineDayCol, pineDayMix);
-          pineBlended += vec3(0.45, 0.20, 0.06) * pineTwilight * 0.55;
+          pineBlended += vec3(0.90, 0.34, 0.08) * pineTwilight * 0.45;
           gl_FragColor.rgb = pineBlended;
           #include <dithering_fragment>
           `
         );
 
-      // Ensure uSunDir.value supports .x/.y/.z (Three.js Uniforms expects Vector3 or {x,y,z}; let's clone vertex attribute helper cleanly)
       shader.uniforms.uNightTex = { value: nightTex || mat.map };
       shader.uniforms.uHasNight = { value: nightReady ? 1.0 : 0.0 };
       shaderRef = shader;
@@ -258,6 +282,7 @@ def _build_globe_html() -> str:
   }
 
   function initGlobe() {
+    preloadNightImage();
     if (typeof Globe !== 'function') {
       drawFallback2D();
       return;
@@ -350,6 +375,28 @@ def _build_globe_html() -> str:
       world.pointOfView({ lat: Number(lat) || 0, lng: Number(lng) || 0, altitude: 1.95 }, 650);
     }
     applyCitiesToGlobe();
+  };
+
+  window.pineClockResetView = function() {
+    state.focusId = null;
+    const home = state.cities.find(c => c.is_home) || state.cities[0] || { lat: 20, lng: 0 };
+    if (world && typeof world.pointOfView === 'function') {
+      world.pointOfView({ lat: Number(home.lat) || 20, lng: Number(home.lng) || 0, altitude: 2.05 }, 650);
+    }
+    const controls = (world && typeof world.controls === 'function') ? world.controls() : null;
+    if (controls && !state.paused) controls.autoRotate = true;
+    applyCitiesToGlobe();
+  };
+
+  window.__pineGlobeDebug = function() {
+    return {
+      globeReady: globeReady,
+      hasNight: nightReady,
+      shaderCompiled: !!shaderRef,
+      sunLat: state.sunLat,
+      sunLng: state.sunLng,
+      sunDir: shaderRef && shaderRef.uniforms && shaderRef.uniforms.uSunDir ? shaderRef.uniforms.uSunDir.value : null
+    };
   };
 
   window.pineClockSetPaused = function(paused) {
@@ -479,6 +526,11 @@ class GlobeWidget(Gtk.Box):
             return
         js = f"window.pineClockFocusCity && window.pineClockFocusCity({lat:.4f}, {lng:.4f}, {json.dumps(city_id)});"
         self._eval_js(js)
+
+    def reset_view(self) -> None:
+        if not self._loaded:
+            return
+        self._eval_js("window.pineClockResetView && window.pineClockResetView();")
 
     def set_paused(self, paused: bool) -> None:
         self._paused = paused

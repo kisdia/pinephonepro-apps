@@ -51,7 +51,29 @@ def _build_globe_html() -> str:
     height: 100%;
     display: none;
   }
+  .city-anchor {
+    position: relative;
+    width: 0;
+    height: 0;
+    overflow: visible;
+    pointer-events: none;
+  }
+  .city-stem {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 1px;
+    background: rgba(148, 163, 184, 0.55);
+    pointer-events: none;
+    z-index: 1;
+    display: none;
+  }
   .city-pill {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: max-content;
+    z-index: 2;
     display: inline-flex;
     align-items: center;
     gap: 4px;
@@ -65,7 +87,6 @@ def _build_globe_html() -> str:
     line-height: 1.15;
     white-space: nowrap;
     box-shadow: 0 2px 6px rgba(0, 0, 0, 0.5);
-    transform: translate(-50%, -125%);
     pointer-events: auto;
     cursor: pointer;
   }
@@ -113,6 +134,10 @@ def _build_globe_html() -> str:
   let nightReady = false;
   let globeReady = false;
   let shaderRef = null;
+  let cityAnchors = [];
+  let layoutRafId = 0;
+  let burstFrames = 0;
+  let layoutScheduled = false;
   let state = {
     cities: [],
     sunLat: 0,
@@ -120,6 +145,209 @@ def _build_globe_html() -> str:
     focusId: null,
     paused: false
   };
+
+  function parseAnchorCoords(entry) {
+    const tr = entry.anchor.style.transform || '';
+    const m = tr.match(/translate\(\s*([^,\s)]+)px\s*,\s*([^,\s)]+)px\s*\)/);
+    if (m) {
+      const ax = parseFloat(m[1]);
+      const ay = parseFloat(m[2]);
+      if (Number.isFinite(ax) && Number.isFinite(ay)) {
+        return { x: ax, y: ay };
+      }
+    }
+    if (world && typeof world.getScreenCoords === 'function') {
+      const sc = world.getScreenCoords(entry.lat, entry.lng, entry.altitude);
+      if (sc && Number.isFinite(sc.x) && Number.isFinite(sc.y)) {
+        return { x: sc.x, y: sc.y };
+      }
+    }
+    return null;
+  }
+
+  function boxesOverlap(a, b, padX, padY) {
+    return (
+      a.left < b.left + b.w + padX &&
+      a.left + a.w + padX > b.left &&
+      a.top < b.top + b.h + padY &&
+      a.top + a.h + padY > b.top
+    );
+  }
+
+  function layoutCityLabels() {
+    layoutScheduled = false;
+    if (!cityAnchors.length) return;
+    const viewW = container.clientWidth || 340;
+    const viewH = container.clientHeight || 260;
+    const padX = 4;
+    const padY = 4;
+    const marginX = 4;
+    const minTop = 4;
+    const items = [];
+
+    for (let i = 0; i < cityAnchors.length; i++) {
+      const entry = cityAnchors[i];
+      if (!entry.anchor || !entry.anchor.isConnected) continue;
+      if (entry.anchor.style.display === 'none' || entry.anchor.style.opacity === '0') continue;
+      const pos = parseAnchorCoords(entry);
+      if (!pos) continue;
+      if (!entry.w || !entry.h) {
+        const ow = entry.pill.offsetWidth;
+        const oh = entry.pill.offsetHeight;
+        if (ow > 0 && oh > 0) {
+          entry.w = ow;
+          entry.h = oh;
+        }
+      }
+      const w = entry.w || 84;
+      const h = entry.h || 18;
+      const maxLeft = Math.max(marginX, viewW - w - marginX);
+      const left = Math.min(maxLeft, Math.max(marginX, pos.x - w * 0.5));
+      const naturalTop = Math.max(minTop, pos.y - h - 7);
+      items.push({
+        entry: entry,
+        ax: pos.x,
+        ay: pos.y,
+        w: w,
+        h: h,
+        left: left,
+        top: naturalTop,
+        naturalTop: naturalTop
+      });
+    }
+
+    if (!items.length) return;
+
+    items.sort((a, b) => (
+      (a.naturalTop - b.naturalTop) ||
+      (a.ay - b.ay) ||
+      (a.ax - b.ax) ||
+      String(a.entry.id).localeCompare(String(b.entry.id))
+    ));
+
+    // Pass 1: top-to-bottom vertical stacking guarantees zero overlaps
+    const placed = [];
+    for (let i = 0; i < items.length; i++) {
+      const cur = items[i];
+      let moved = true;
+      while (moved) {
+        moved = false;
+        for (let j = 0; j < placed.length; j++) {
+          const prev = placed[j];
+          if (boxesOverlap(cur, prev, padX, padY)) {
+            const nextTop = prev.top + prev.h + padY;
+            if (nextTop > cur.top) {
+              cur.top = nextTop;
+              moved = true;
+            }
+          }
+        }
+      }
+      placed.push(cur);
+    }
+
+    // Pass 2: safety nudge upward if lowest pill exceeds container bottom
+    const maxBottom = Math.max(40, viewH - 28);
+    let maxUsedBottom = 0;
+    for (let i = 0; i < placed.length; i++) {
+      const b = placed[i].top + placed[i].h;
+      if (b > maxUsedBottom) maxUsedBottom = b;
+    }
+    let finalItems = placed;
+    if (maxUsedBottom > maxBottom) {
+      const cand = placed.map(it => Object.assign({}, it));
+      for (let i = cand.length - 1; i >= 0; i--) {
+        const cur = cand[i];
+        if (cur.top + cur.h > maxBottom) {
+          cur.top = maxBottom - cur.h;
+        }
+        let pushed = true;
+        while (pushed) {
+          pushed = false;
+          for (let j = i + 1; j < cand.length; j++) {
+            const below = cand[j];
+            if (boxesOverlap(cur, below, padX, padY)) {
+              const upTop = below.top - cur.h - padY;
+              if (upTop < cur.top) {
+                cur.top = upTop;
+                pushed = true;
+              }
+            }
+          }
+        }
+      }
+      let candValid = true;
+      for (let i = 0; i < cand.length && candValid; i++) {
+        if (cand[i].top < minTop) {
+          candValid = false;
+          break;
+        }
+        for (let j = i + 1; j < cand.length; j++) {
+          if (boxesOverlap(cand[i], cand[j], padX - 0.5, padY - 0.5)) {
+            candValid = false;
+            break;
+          }
+        }
+      }
+      if (candValid) finalItems = cand;
+    }
+
+    for (let i = 0; i < finalItems.length; i++) {
+      const it = finalItems[i];
+      const e = it.entry;
+      const relX = Math.round(it.left - it.ax);
+      const relY = Math.round(it.top - it.ay);
+      const tf = `translate3d(${relX}px, ${relY}px, 0)`;
+      if (e.lastTransform !== tf) {
+        e.pill.style.transform = tf;
+        e.lastTransform = tf;
+      }
+
+      const pillTop = it.top;
+      const pillBot = it.top + it.h;
+      let stemTop = 0;
+      let stemH = 0;
+      if (pillBot <= it.ay && (it.ay - pillBot) >= 8) {
+        stemTop = relY + it.h;
+        stemH = Math.round(it.ay - pillBot);
+      } else if (pillTop > it.ay && (pillTop - it.ay) >= 4) {
+        stemTop = 1;
+        stemH = Math.round(pillTop - it.ay - 1);
+      }
+      if (stemH > 0) {
+        e.stem.style.display = 'block';
+        e.stem.style.transform = `translate3d(0, ${stemTop}px, 0)`;
+        e.stem.style.height = `${stemH}px`;
+      } else if (e.stem.style.display !== 'none') {
+        e.stem.style.display = 'none';
+      }
+    }
+  }
+
+  function scheduleLabelLayout() {
+    if (layoutScheduled) return;
+    layoutScheduled = true;
+    requestAnimationFrame(layoutCityLabels);
+  }
+
+  function burstLayout(frames) {
+    burstFrames = Math.max(burstFrames, frames || 6);
+    ensureLayoutLoop();
+  }
+
+  function ensureLayoutLoop() {
+    if (layoutRafId) return;
+    function step() {
+      layoutCityLabels();
+      if (burstFrames > 0) burstFrames -= 1;
+      if (!state.paused || burstFrames > 0) {
+        layoutRafId = requestAnimationFrame(step);
+      } else {
+        layoutRafId = 0;
+      }
+    }
+    layoutRafId = requestAnimationFrame(step);
+  }
 
   function preloadNightImage() {
     if (nightImg) return;
@@ -233,6 +461,14 @@ def _build_globe_html() -> str:
     mat.needsUpdate = true;
   }
 
+  function renderSingleFrame() {
+    try {
+      if (world && typeof world.renderer === 'function' && typeof world.scene === 'function' && typeof world.camera === 'function') {
+        world.renderer().render(world.scene(), world.camera());
+      }
+    } catch (_e) {}
+  }
+
   function applyCitiesToGlobe() {
     if (!world) {
       drawFallback2D();
@@ -251,11 +487,13 @@ def _build_globe_html() -> str:
       altitude: c.id === state.focusId ? 0.04 : 0.025
     }));
     world.pointsData(pts);
+    cityAnchors = [];
     world.htmlElementsData(pts);
 
     const ringTargets = pts.filter(p => p.id === state.focusId || p.is_home);
     world.ringsData(ringTargets.slice(0, 2));
     updateSunUniform();
+    burstLayout(8);
     badge.textContent = '3D Day/Night Globe · Drag to rotate';
   }
 
@@ -289,7 +527,7 @@ def _build_globe_html() -> str:
     try {
       const w = container.clientWidth || 340;
       const h = container.clientHeight || 260;
-      world = Globe()(container)
+      world = Globe({ animateIn: false })(container)
         .width(w)
         .height(h)
         .backgroundColor('rgba(0,0,0,0)')
@@ -312,16 +550,38 @@ def _build_globe_html() -> str:
         .htmlLat('lat')
         .htmlLng('lng')
         .htmlAltitude(0.03)
+        .htmlTransitionDuration(0)
         .htmlElement(d => {
-          const el = document.createElement('div');
-          el.className = 'city-pill' + (d.is_home ? ' home' : '') + (d.id === state.focusId ? ' focused' : '');
+          const anchor = document.createElement('div');
+          anchor.className = 'city-anchor';
+
+          const stem = document.createElement('div');
+          stem.className = 'city-stem';
+
+          const pill = document.createElement('div');
+          pill.className = 'city-pill' + (d.is_home ? ' home' : '') + (d.id === state.focusId ? ' focused' : '');
           const icon = d.phase === 'day' ? '☀' : (d.phase === 'twilight' ? '◐' : '☾');
-          el.innerHTML = `<span>${icon}</span><span>${escapeHtml(d.name)}</span><span class="city-time">${escapeHtml(d.time)}</span>`;
-          el.onclick = function(ev) {
+          pill.innerHTML = `<span>${icon}</span><span>${escapeHtml(d.name)}</span><span class="city-time">${escapeHtml(d.time)}</span>`;
+          pill.onclick = function(ev) {
             ev.stopPropagation();
             window.pineClockFocusCity(d.lat, d.lng, d.id);
           };
-          return el;
+
+          anchor.appendChild(stem);
+          anchor.appendChild(pill);
+          cityAnchors.push({
+            anchor: anchor,
+            stem: stem,
+            pill: pill,
+            id: d.id,
+            lat: d.lat,
+            lng: d.lng,
+            altitude: d.altitude || 0.03,
+            w: 0,
+            h: 0,
+            lastTransform: ''
+          });
+          return anchor;
         })
         .onGlobeReady(function() {
           globeReady = true;
@@ -331,6 +591,8 @@ def _build_globe_html() -> str:
           if (home) {
             world.pointOfView({ lat: home.lat, lng: home.lng, altitude: 2.05 }, 0);
           }
+          burstLayout(10);
+          renderSingleFrame();
           if (state.paused) {
             requestAnimationFrame(() => window.pineClockSetPaused(true));
           }
@@ -345,11 +607,13 @@ def _build_globe_html() -> str:
         controls.autoRotateSpeed = 0.28;
         controls.minDistance = 140;
         controls.maxDistance = 450;
+        controls.addEventListener('change', scheduleLabelLayout);
       }
 
       window.addEventListener('resize', function() {
         if (world && container.clientWidth > 0 && container.clientHeight > 0) {
           world.width(container.clientWidth).height(container.clientHeight);
+          burstLayout(4);
         }
       });
     } catch (e) {
@@ -372,9 +636,11 @@ def _build_globe_html() -> str:
   window.pineClockFocusCity = function(lat, lng, cityId) {
     if (cityId) state.focusId = cityId;
     if (world && typeof world.pointOfView === 'function') {
-      world.pointOfView({ lat: Number(lat) || 0, lng: Number(lng) || 0, altitude: 1.95 }, 650);
+      world.pointOfView({ lat: Number(lat) || 0, lng: Number(lng) || 0, altitude: 1.95 }, state.paused ? 0 : 650);
     }
     applyCitiesToGlobe();
+    if (state.paused) renderSingleFrame();
+    burstLayout(45);
   };
 
   window.pineClockResetView = function() {
@@ -386,6 +652,7 @@ def _build_globe_html() -> str:
     const controls = (world && typeof world.controls === 'function') ? world.controls() : null;
     if (controls && !state.paused) controls.autoRotate = true;
     applyCitiesToGlobe();
+    burstLayout(45);
   };
 
   window.__pineGlobeDebug = function() {
@@ -399,16 +666,58 @@ def _build_globe_html() -> str:
     };
   };
 
+  window.__pineGlobeLabelStats = function() {
+    layoutCityLabels();
+    const labels = [];
+    for (let i = 0; i < cityAnchors.length; i++) {
+      const entry = cityAnchors[i];
+      if (!entry.anchor || !entry.anchor.isConnected) continue;
+      if (entry.anchor.style.display === 'none' || entry.anchor.style.opacity === '0') continue;
+      const r = entry.pill.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) continue;
+      labels.push({
+        id: entry.id,
+        left: r.left,
+        top: r.top,
+        right: r.right,
+        bottom: r.bottom
+      });
+    }
+    let overlapCount = 0;
+    for (let i = 0; i < labels.length; i++) {
+      const a = labels[i];
+      for (let j = i + 1; j < labels.length; j++) {
+        const b = labels[j];
+        if (
+          a.left < b.right - 0.5 &&
+          a.right > b.left + 0.5 &&
+          a.top < b.bottom - 0.5 &&
+          a.bottom > b.top + 0.5
+        ) {
+          overlapCount++;
+        }
+      }
+    }
+    return {
+      visibleCount: labels.length,
+      overlapCount: overlapCount,
+      labels: labels
+    };
+  };
+
   window.pineClockSetPaused = function(paused) {
     state.paused = !!paused;
     if (!world || !globeReady) return;
     const controls = typeof world.controls === 'function' ? world.controls() : null;
     if (paused) {
+      if (!shaderRef) renderSingleFrame();
       if (controls) controls.autoRotate = false;
       if (typeof world.pauseAnimation === 'function') world.pauseAnimation();
+      burstLayout(4);
     } else {
       if (typeof world.resumeAnimation === 'function') world.resumeAnimation();
       if (controls) controls.autoRotate = true;
+      ensureLayoutLoop();
     }
   };
 

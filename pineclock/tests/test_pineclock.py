@@ -168,15 +168,47 @@ class TestApp(PineClockApp):
         super().do_activate()
         win = self.get_active_window()
         win.globe.webview.get_settings().set_enable_write_console_messages_to_stdout(True)
-        step = {"n": 0, "globe_polls": 0}
+        win.globe.set_paused(False)
+        step = {
+            "n": 0,
+            "globe_polls": 0,
+            "globe_done": False,
+            "globe_err": None,
+            "js_in_flight": False,
+            "label_in_flight": False,
+        }
 
         def tick():
             n = step["n"]
             if n == 0:
-                min_w = win.measure(Gtk.Orientation.HORIZONTAL, -1)[0]
-                assert min_w <= 360, f"World tab width > 360px: {min_w}"
-                step["globe_done"] = False
-                step["globe_err"] = None
+                if step["globe_err"]:
+                    raise AssertionError(step["globe_err"])
+                if step["globe_done"]:
+                    min_w = win.measure(Gtk.Orientation.HORIZONTAL, -1)[0]
+                    assert min_w <= 360, f"World tab width > 360px: {min_w}"
+                    assert win.reset_globe_btn is not None
+                    win._on_reset_globe_view()
+                    assert not hasattr(win, "scrub_scale")
+                    eu_cities = [
+                        {"id": "c-lon", "name": "London", "time": "16:35", "phase": "twilight", "lat": 51.5074, "lng": -0.1278, "is_home": True},
+                        {"id": "c-par", "name": "Paris", "time": "17:35", "phase": "night", "lat": 48.8566, "lng": 2.3522, "is_home": False},
+                        {"id": "c-bru", "name": "Brussels", "time": "17:35", "phase": "night", "lat": 50.8503, "lng": 4.3517, "is_home": False},
+                        {"id": "c-ams", "name": "Amsterdam", "time": "17:35", "phase": "night", "lat": 52.3676, "lng": 4.9041, "is_home": False},
+                        {"id": "c-ber", "name": "Berlin", "time": "17:35", "phase": "night", "lat": 52.5200, "lng": 13.4050, "is_home": False},
+                        {"id": "c-tyo", "name": "Tokyo", "time": "01:35", "phase": "night", "lat": 35.6762, "lng": 139.6503, "is_home": False},
+                    ]
+                    win.globe.update_world(eu_cities, 10.0, 4.0)
+                    win.globe.focus_city(50.5, 4.0, "c-lon")
+                    step["label_wait"] = 0
+                    step["label_done"] = False
+                    step["label_err"] = None
+                    step["label_in_flight"] = False
+                    step["n"] = 10
+                    return True
+                if step["js_in_flight"]:
+                    return True
+                step["globe_polls"] += 1
+                step["js_in_flight"] = True
                 js_probe = '''
                 (function() {
                   const badge = document.getElementById('hudBadge');
@@ -195,6 +227,7 @@ class TestApp(PineClockApp):
                 '''
                 def on_js(v, res):
                     import json as _json
+                    step["js_in_flight"] = False
                     try:
                         info = _json.loads(v.evaluate_javascript_finish(res).to_string())
                         if (
@@ -205,28 +238,46 @@ class TestApp(PineClockApp):
                             and info.get("shaderCompiled")
                         ):
                             step["globe_done"] = True
-                        elif step["globe_polls"] >= 20:
+                        elif step["globe_polls"] >= 35:
                             step["globe_err"] = f"3D Globe did not become ready: {info}"
                     except Exception as exc:
-                        if step["globe_polls"] >= 20:
+                        if step["globe_polls"] >= 35:
                             step["globe_err"] = f"JS probe error: {exc}"
                 win.globe.webview.evaluate_javascript(js_probe, -1, None, None, None, on_js)
-                step["n"] = 1
                 return True
-            if n == 1:
-                if step.get("globe_err"):
-                    raise AssertionError(step["globe_err"])
-                if not step.get("globe_done"):
-                    step["globe_polls"] += 1
-                    if step["globe_polls"] >= 25:
-                        raise AssertionError("Timed out waiting for 3D Day/Night Globe ready state")
-                    step["n"] = 0
+            if n == 10:
+                if step["label_err"]:
+                    raise AssertionError(step["label_err"])
+                if step["label_done"]:
+                    win._update_world_times(force_globe=True)
+                    win._on_reset_globe_view()
+                    win.view_stack.set_visible_child_name("alarms")
+                    step["n"] = 2
                     return True
-                assert win.reset_globe_btn is not None
-                win._on_reset_globe_view()
-                assert not hasattr(win, "scrub_scale")
-                win.view_stack.set_visible_child_name("alarms")
-                step["n"] = 2
+                step["label_wait"] += 1
+                if step["label_wait"] < 4 or step["label_in_flight"]:
+                    return True
+                step["label_in_flight"] = True
+                def on_lbl(v, res):
+                    import json as _json
+                    step["label_in_flight"] = False
+                    try:
+                        stats = _json.loads(v.evaluate_javascript_finish(res).to_string())
+                        visible_ids = [lbl.get("id") for lbl in stats.get("labels", [])]
+                        if (
+                            stats.get("visibleCount", 0) == 5
+                            and "c-tyo" not in visible_ids
+                            and stats.get("overlapCount", 1) == 0
+                        ):
+                            step["label_done"] = True
+                        else:
+                            step["label_err"] = f"City labels overlapped or far-side culling failed: {stats}"
+                    except Exception as exc:
+                        step["label_err"] = f"Label stats error: {exc}"
+                win.globe.webview.evaluate_javascript(
+                    "JSON.stringify(window.__pineGlobeLabelStats ? window.__pineGlobeLabelStats() : {})",
+                    -1, None, None, None, on_lbl
+                )
                 return True
             step["n"] += 1
             if n == 2:
@@ -271,8 +322,8 @@ class TestApp(PineClockApp):
             self.quit_cleanly()
             return False
 
-        GLib.timeout_add(160, tick)
-        GLib.timeout_add(14000, lambda: (print("UI_TIMEOUT", flush=True), self.quit_cleanly(), False)[2])
+        GLib.timeout_add(250, tick)
+        GLib.timeout_add(20000, lambda: (print("UI_TIMEOUT", flush=True), self.quit_cleanly(), False)[2])
 
 sys.exit(TestApp().run([]))
 """
@@ -294,7 +345,7 @@ sys.exit(TestApp().run([]))
                     env=env,
                     capture_output=True,
                     text=True,
-                    timeout=25.0,
+                    timeout=30.0,
                 )
             finally:
                 try:

@@ -138,11 +138,9 @@ def _build_globe_html() -> str:
     if (!mat || !mat.map) return;
     const TexCtor = mat.map.constructor;
     nightTex = new TexCtor(nightImg);
-    nightTex.colorSpace = mat.map.colorSpace;
+    nightTex.colorSpace = '';
     nightTex.flipY = mat.map.flipY;
-    nightTex.generateMipmaps = false;
-    nightTex.minFilter = mat.map.minFilter;
-    nightTex.magFilter = mat.map.magFilter;
+    nightTex.generateMipmaps = true;
     nightTex.needsUpdate = true;
     nightReady = true;
     if (shaderRef && shaderRef.uniforms) {
@@ -182,7 +180,7 @@ def _build_globe_html() -> str:
 
     attachNightTexture();
 
-    mat.customProgramCacheKey = function() { return 'pineclock-day-night-v2'; };
+    mat.customProgramCacheKey = function() { return 'pineclock-day-night-v3'; };
     mat.onBeforeCompile = function(shader) {
       const v = vecForGeo(state.sunLat, state.sunLng);
       const len = Math.hypot(v.x, v.y, v.z) || 1;
@@ -208,21 +206,22 @@ def _build_globe_html() -> str:
           `
           float pineNdotL = dot(normalize(vPineWorldNormal), normalize(uSunDir));
           float pineDayMix = smoothstep(-0.10, 0.12, pineNdotL);
-          float pineTwilight = smoothstep(-0.16, -0.02, pineNdotL) * (1.0 - smoothstep(-0.02, 0.10, pineNdotL));
+          float pineTwilight = smoothstep(-0.15, -0.02, pineNdotL) * (1.0 - smoothstep(-0.02, 0.09, pineNdotL));
           #ifdef USE_MAP
-          vec3 pineDayTex = texture2D(map, vPineUv).rgb;
+          vec3 pineDayLin = texture2D(map, vPineUv).rgb;
           #else
-          vec3 pineDayTex = gl_FragColor.rgb;
+          vec3 pineDayLin = gl_FragColor.rgb;
           #endif
-          vec3 pineDayCol = pineDayTex * (0.42 + 0.78 * max(pineNdotL, 0.0));
-          vec3 rawNight = (uHasNight > 0.5) ? texture2D(uNightTex, vPineUv).rgb : vec3(0.0);
-          float cityLuma = max(rawNight.r, max(rawNight.g, rawNight.b));
-          float lightMask = smoothstep(0.06, 0.30, cityLuma);
-          vec3 cityLights = pow(max(rawNight, vec3(0.001)), vec3(0.72)) * vec3(2.8, 2.25, 1.35) * lightMask;
-          vec3 pineNightCol = pineDayTex * vec3(0.045, 0.065, 0.11) + cityLights;
+          vec3 pineDaySrgb = pow(max(pineDayLin, vec3(0.0)), vec3(1.0 / 2.2));
+          vec3 pineDayCol = pineDaySrgb * (0.58 + 0.50 * max(pineNdotL, 0.0));
+          vec3 rawNight = (uHasNight > 0.5) ? texture2D(uNightTex, vPineUv).rgb : (pineDaySrgb * vec3(0.06, 0.09, 0.16));
+          float warmCity = max(0.0, rawNight.r - rawNight.b * 0.65);
+          float cityMask = smoothstep(0.025, 0.18, warmCity);
+          vec3 cityBoost = vec3(1.35, 0.92, 0.42) * pow(warmCity, 0.68) * 1.95 * cityMask;
+          vec3 pineNightCol = rawNight * vec3(0.92, 0.96, 1.02) + cityBoost;
           vec3 pineBlended = mix(pineNightCol, pineDayCol, pineDayMix);
-          pineBlended += vec3(0.90, 0.34, 0.08) * pineTwilight * 0.45;
-          gl_FragColor.rgb = pineBlended;
+          pineBlended += vec3(0.85, 0.32, 0.08) * pineTwilight * 0.35;
+          gl_FragColor.rgb = clamp(pineBlended, 0.0, 1.0);
           #include <dithering_fragment>
           `
         );
@@ -294,10 +293,11 @@ def _build_globe_html() -> str:
         .width(w)
         .height(h)
         .backgroundColor('rgba(0,0,0,0)')
+        .backgroundImageUrl('pineclock://app/night-sky.png')
         .globeImageUrl('pineclock://app/earth-day.jpg')
         .showAtmosphere(true)
         .atmosphereColor('#38bdf8')
-        .atmosphereAltitude(0.18)
+        .atmosphereAltitude(0.15)
         .pointLat('lat')
         .pointLng('lng')
         .pointColor('color')
@@ -434,13 +434,18 @@ def _ensure_scheme_registered() -> None:
         if path_part == "" or path_part == "globe.html":
             data = _build_globe_html().encode("utf-8")
             mime = "text/html"
-        elif path_part in ("globe.gl.min.js", "earth-day.jpg", "earth-night.jpg"):
+        elif path_part in ("globe.gl.min.js", "earth-day.jpg", "earth-night.jpg", "night-sky.png"):
             fpath = ASSETS_DIR / path_part
             if not fpath.is_file():
                 req.finish_error(GLib.Error.new_literal(Gio.io_error_quark(), f"Missing asset {path_part}", 1))
                 return
             data = fpath.read_bytes()
-            mime = "application/javascript" if path_part.endswith(".js") else "image/jpeg"
+            if path_part.endswith(".js"):
+                mime = "application/javascript"
+            elif path_part.endswith(".png"):
+                mime = "image/png"
+            else:
+                mime = "image/jpeg"
         else:
             req.finish_error(GLib.Error.new_literal(Gio.io_error_quark(), f"Not found: {path_part}", 1))
             return

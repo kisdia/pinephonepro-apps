@@ -25,12 +25,15 @@ def _write(path: Path, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
-def _build_mock_fs(root: Path, *, healthy: bool) -> tuple[Path, Path, Path, Path, Path]:
+def _build_mock_fs(root: Path, *, healthy: bool) -> tuple[Path, Path, Path, Path, Path, Path, Path]:
     sys_r = root / "sys"
     etc_r = root / "etc"
     proc_r = root / "proc"
     home_r = root / "home"
     patches_r = root / "patches"
+    usr_r = root / "usr"
+    fw_r = usr_r / "lib" / "firmware"
+    (fw_r / "brcm").mkdir(parents=True, exist_ok=True)
 
     # Battery & mem_sleep
     bat = sys_r / "class" / "power_supply" / "rk818-battery"
@@ -100,6 +103,10 @@ def _build_mock_fs(root: Path, *, healthy: bool) -> tuple[Path, Path, Path, Path
     _write(patches_r / "fix-eg25-modem.sh", "#!/bin/sh\n")
 
     if healthy:
+        hook_p = usr_r / "lib" / "systemd" / "system-sleep" / "50-pinephone-brcmfmac.sh"
+        _write(hook_p, "#!/bin/sh\nmodprobe -r brcmfmac_wcc brcmfmac\n")
+        os.chmod(hook_p, 0o755)
+        _write(etc_r / "systemd" / "sleep.conf.d" / "10-pinedoctor-sleep.conf", "[Sleep]\nMemorySleepMode=deep\n")
         _write(etc_r / "udev" / "rules.d" / "81-modem-eg25-ppp.rules", "# rule\n")
         _write(etc_r / "udev" / "rules.d" / "60-pinephonepro-mmc-io.rules", "# mmc\n")
         _write(etc_r / "udev" / "rules.d" / "60-pinephonepro-sensors.rules", "# sensors\n")
@@ -116,16 +123,17 @@ def _build_mock_fs(root: Path, *, healthy: bool) -> tuple[Path, Path, Path, Path
         _write(home_r / ".mms" / "modemmanager" / "mms", "CarrierMMSC=http://mms.um.three.co.uk:10021/mmsc\nMMS_APN=3internet\n")
         _write(home_r / ".config" / "autostart" / "org.gnome.Software.desktop", "Hidden=true\n")
     else:
+        (fw_r / "brcm" / "BCM4345C0.hcd").write_bytes(b"\x00BCM43455 37.4MHz Raspberry Pi 3+-0190\x00")
         _write(home_r / ".mms" / "modemmanager" / "mms", "CarrierMMSC=http://mms.invalid\nMMS_APN=apn.invalid\n")
         _write(home_r / ".cache" / "pineide" / "crash.log", "Fatal Python error: Segmentation fault\n" + "x" * 150)
 
-    return sys_r, etc_r, proc_r, home_r, patches_r
+    return sys_r, etc_r, proc_r, home_r, patches_r, fw_r, usr_r
 
 
 class PineDoctorDiagnosticsTests(unittest.TestCase):
     def test_healthy_mock_system_scores_100(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            sys_r, etc_r, proc_r, home_r, patches_r = _build_mock_fs(Path(tmp), healthy=True)
+            sys_r, etc_r, proc_r, home_r, patches_r, fw_r, usr_r = _build_mock_fs(Path(tmp), healthy=True)
 
             def runner(cmd, _timeout=4.0):
                 key = " ".join(cmd)
@@ -147,6 +155,8 @@ class PineDoctorDiagnosticsTests(unittest.TestCase):
                     return 0, "active", ""
                 if key == "systemctl is-active earlyoom":
                     return 0, "active", ""
+                if key == "systemctl is-active power-profiles-daemon":
+                    return 0, "active", ""
                 if "systemctl --user is-enabled" in key:
                     return 0, "masked", ""
                 if "systemctl is-enabled" in key:
@@ -160,7 +170,8 @@ class PineDoctorDiagnosticsTests(unittest.TestCase):
                 return 0, "", ""
 
             diag = SystemDiagnostics(
-                sys_root=sys_r, etc_root=etc_r, proc_root=proc_r, home_dir=home_r, patches_dir=patches_r, runner=runner
+                sys_root=sys_r, etc_root=etc_r, proc_root=proc_r, home_dir=home_r,
+                patches_dir=patches_r, firmware_root=fw_r, usr_root=usr_r, runner=runner
             )
             snap, items = diag.run_all_diagnostics()
             self.assertEqual(compute_health_score(items), 100)
@@ -172,7 +183,7 @@ class PineDoctorDiagnosticsTests(unittest.TestCase):
 
     def test_degraded_mock_system_flags_battery_modem_mms_thermal_and_crashes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            sys_r, etc_r, proc_r, home_r, patches_r = _build_mock_fs(Path(tmp), healthy=False)
+            sys_r, etc_r, proc_r, home_r, patches_r, fw_r, usr_r = _build_mock_fs(Path(tmp), healthy=False)
 
             def runner(cmd, _timeout=4.0):
                 key = " ".join(cmd)
@@ -194,6 +205,8 @@ class PineDoctorDiagnosticsTests(unittest.TestCase):
                     return 3, "inactive", ""
                 if key == "systemctl is-active earlyoom":
                     return 3, "inactive", ""
+                if key == "systemctl is-active power-profiles-daemon":
+                    return 3, "inactive", ""
                 if "systemctl --user is-enabled" in key:
                     return 0, "enabled", ""
                 if "systemctl is-enabled" in key:
@@ -210,7 +223,8 @@ class PineDoctorDiagnosticsTests(unittest.TestCase):
 
             with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": str(home_r / ".cache")}):
                 diag = SystemDiagnostics(
-                    sys_root=sys_r, etc_root=etc_r, proc_root=proc_r, home_dir=home_r, patches_dir=patches_r, runner=runner
+                    sys_root=sys_r, etc_root=etc_r, proc_root=proc_r, home_dir=home_r,
+                    patches_dir=patches_r, firmware_root=fw_r, usr_root=usr_r, runner=runner
                 )
                 snap, items = diag.run_all_diagnostics()
 
@@ -219,6 +233,9 @@ class PineDoctorDiagnosticsTests(unittest.TestCase):
             self.assertEqual(by_id["kernel_battery_patch"].status, "warn")
             self.assertEqual(by_id["battery_health"].status, "warn")
             self.assertEqual(by_id["deep_sleep_suspend"].status, "warn")
+            self.assertEqual(by_id["wifi_sleep_hook"].status, "info")
+            self.assertEqual(by_id["wifi_bt_firmware"].status, "error")
+            self.assertEqual(by_id["power_profiles_daemon"].status, "info")
             self.assertEqual(by_id["modem_status"].status, "error")
             self.assertEqual(by_id["modem_usb_power"].status, "warn")
             self.assertEqual(by_id["mms_config"].status, "warn")
@@ -233,6 +250,9 @@ class PineDoctorDiagnosticsTests(unittest.TestCase):
                 "kernel_mmc_io",
                 "kernel_sensor_irq",
                 "kernel_wifi_tcp",
+                "wifi_sleep_hook",
+                "wifi_bt_firmware",
+                "power_profiles_daemon",
             ):
                 self.assertTrue(by_id[opt_id].fix_available, opt_id)
                 self.assertTrue(by_id[opt_id].requires_root, opt_id)
@@ -285,6 +305,43 @@ class PineDoctorDiagnosticsTests(unittest.TestCase):
         ):
             self.assertIn(cid, by_id, cid)
         self.assertEqual(by_id["mms_config"].status, "ok")
+
+    def test_sleep_mode_switch_deep_and_s2idle(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sys_r = root / "sys"
+            etc_r = root / "etc"
+            _write(sys_r / "power" / "mem_sleep", "s2idle [deep]\n")
+            _write(etc_r / "systemd" / "sleep.conf.d" / "10-pinedoctor-sleep.conf", "[Sleep]\nMemorySleepMode=deep\n")
+            diag = SystemDiagnostics(
+                sys_root=sys_r,
+                etc_root=etc_r,
+                runner=lambda cmd, _t=4.0: (0, "true", ""),
+            )
+            self.assertEqual(diag.get_sleep_mode(), ("deep", "deep", "s2idle [deep]"))
+            with self.assertRaises(ValueError):
+                diag.build_sleep_mode_command("hibernate")
+
+            s2idle_cmd = diag.build_sleep_mode_command("s2idle")
+            self.assertIn("MemorySleepMode=s2idle", s2idle_cmd)
+            self.assertIn(f"echo s2idle > {sys_r}/power/mem_sleep", s2idle_cmd)
+
+            sudo = SudoSession()
+            ok_locked, msg_locked = diag.set_sleep_mode("s2idle", sudo)
+            self.assertFalse(ok_locked)
+            self.assertIn("locked", msg_locked.lower())
+
+            with mock.patch.object(sudo, "run_command", return_value=(0, "ok")) as mrun:
+                ok_s, _ = diag.set_sleep_mode("s2idle", sudo)
+                self.assertTrue(ok_s)
+                mrun.assert_called_once_with(s2idle_cmd, use_sudo=True, timeout=20.0)
+
+            _write(sys_r / "power" / "mem_sleep", "[s2idle] deep\n")
+            _write(etc_r / "systemd" / "sleep.conf.d" / "10-pinedoctor-sleep.conf", "[Sleep]\nMemorySleepMode=s2idle\n")
+            self.assertEqual(diag.get_sleep_mode(), ("s2idle", "s2idle", "[s2idle] deep"))
+            item = diag._check_deep_sleep_suspend()
+            self.assertEqual(item.status, "ok")
+            self.assertIn("s2idle", item.title.lower())
 
 
 @unittest.skipUnless(shutil.which("phoc"), "phoc required for Wayland GTK4 UI integration test")
@@ -342,6 +399,13 @@ mock_items = [
 ]
 
 class MockDiag(SystemDiagnostics):
+    def __init__(self):
+        td = Path(tempfile.mkdtemp())
+        (td / "sys" / "power").mkdir(parents=True, exist_ok=True)
+        (td / "sys" / "power" / "mem_sleep").write_text("s2idle [deep]\\n", encoding="utf-8")
+        (td / "etc" / "systemd" / "sleep.conf.d").mkdir(parents=True, exist_ok=True)
+        (td / "etc" / "systemd" / "sleep.conf.d" / "10-pinedoctor-sleep.conf").write_text("[Sleep]\\nMemorySleepMode=deep\\n", encoding="utf-8")
+        super().__init__(sys_root=td / "sys", etc_root=td / "etc")
     def collect_telemetry(self):
         return mock_snap
     def run_all_diagnostics(self, telemetry=None):
@@ -372,6 +436,9 @@ class TestApp(PineDoctorApp):
                 return True
             if n == 1:
                 win.view_stack.set_visible_child_name("optimize")
+                assert win.sleep_deep_btn.get_active() and not win.sleep_s2idle_btn.get_active()
+                min_w2, _, _, _ = win.measure(Gtk.Orientation.HORIZONTAL, -1)
+                assert min_w2 <= 360, f"Minimum optimize width exceeded 360px: {min_w2}"
                 win.open_root_dialog()
                 return True
             if n == 2:
@@ -421,6 +488,18 @@ sys.exit(TestApp().run([]))
             self.assertNotIn("Broken accounting of active state", combined)
             self.assertNotIn("Failed to set text", combined)
             self.assertNotIn("UI_TIMEOUT", combined)
+
+    def test_wifi_bt_firmware_flags_raspberry_pi_patch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fw = Path(tmp) / "fw"
+            (fw / "brcm").mkdir(parents=True)
+            diag = SystemDiagnostics(sys_root=Path(tmp) / "sys", firmware_root=fw)
+            self.assertEqual(diag._check_wifi_bt_firmware().status, "ok")
+            (fw / "brcm" / "BCM4345C0.hcd").write_bytes(b"\x00BCM43455 37.4MHz Raspberry Pi 3+-0190\x00")
+            item = diag._check_wifi_bt_firmware()
+            self.assertEqual(item.status, "error")
+            self.assertTrue(item.fix_available and item.requires_root)
+            self.assertIn("dpkg-divert", item.fix_command)
 
 
 if __name__ == "__main__":

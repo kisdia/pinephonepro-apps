@@ -174,6 +174,9 @@ class SystemDiagnostics:
         "evolution-source-registry.service",
     )
 
+    BRCM_SLEEP_HOOK_REL = Path("lib/systemd/system-sleep/50-pinephone-brcmfmac.sh")
+    SLEEP_CONF_REL = Path("systemd/sleep.conf.d/10-pinedoctor-sleep.conf")
+
     def __init__(
         self,
         *,
@@ -182,8 +185,12 @@ class SystemDiagnostics:
         proc_root: Path = Path("/proc"),
         home_dir: Optional[Path] = None,
         patches_dir: Optional[Path] = None,
+        firmware_root: Path = Path("/usr/lib/firmware"),
+        usr_root: Path = Path("/usr"),
         runner: CommandRunner = default_runner,
     ) -> None:
+        self.firmware_root = firmware_root
+        self.usr_root = usr_root
         self.sys_root = sys_root
         self.etc_root = etc_root
         self.proc_root = proc_root
@@ -355,6 +362,7 @@ class SystemDiagnostics:
             self._check_kernel_battery_patch(snap),
             self._check_battery_health(snap),
             self._check_deep_sleep_suspend(),
+            self._check_wifi_sleep_hook(),
             self._check_modem_status(snap),
             self._check_modem_usb_power(),
             self._check_mms_config(),
@@ -367,11 +375,13 @@ class SystemDiagnostics:
             self._check_mmc_io_scheduler(),
             self._check_disk_space(snap),
             self._check_sensor_irq_polling(),
+            self._check_wifi_bt_firmware(),
             self._check_wifi_tcp_modules(),
             self._check_kernel_driver_roadmap(),
             self._check_journald_cap(),
             self._check_user_bloat_daemons(),
             self._check_system_idle_services(),
+            self._check_power_profiles_daemon(),
             self._check_failed_services(),
             self._check_crash_logs(),
             self._check_camera_gps_permissions(),
@@ -475,25 +485,102 @@ class SystemDiagnostics:
             summary="Battery voltage, current, temperature, and cell capacity look healthy.",
         )
 
+    def get_sleep_mode(self) -> Tuple[str, str, str]:
+        """Return (active_mode, persisted_mode, raw_mem_sleep) for kernel suspend."""
+        raw_mem = _read_text(self.sys_root / "power" / "mem_sleep", "unknown")
+        active = _parse_bracketed_option(raw_mem) if raw_mem != "unknown" else "unknown"
+        if active not in ("deep", "s2idle"):
+            active = "deep" if "[deep]" in raw_mem else ("s2idle" if "[s2idle]" in raw_mem else active)
+
+        persisted = "default"
+        conf_text = _read_text(self.etc_root / self.SLEEP_CONF_REL, "")
+        for line in conf_text.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("MemorySleepMode="):
+                val = stripped.split("=", 1)[1].strip()
+                if val in ("deep", "s2idle"):
+                    persisted = val
+                break
+        return active, persisted, raw_mem
+
+    def build_sleep_mode_command(self, mode: str) -> str:
+        """Build the root shell command to switch and persist `deep` or `s2idle` sleep."""
+        if mode not in ("deep", "s2idle"):
+            raise ValueError(f"Unsupported sleep mode: {mode!r}")
+        return (
+            "mkdir -p /etc/systemd/sleep.conf.d && "
+            f"printf '[Sleep]\\nMemorySleepMode={mode}\\n' > /etc/systemd/sleep.conf.d/10-pinedoctor-sleep.conf && "
+            f"echo {mode} > {self.sys_root}/power/mem_sleep"
+        )
+
+    def set_sleep_mode(self, mode: str, sudo: SudoSession) -> Tuple[bool, str]:
+        """Switch and persist kernel sleep mode (`deep` or `s2idle`) via SudoSession."""
+        cmd = self.build_sleep_mode_command(mode)
+        rc, out = sudo.run_command(cmd, use_sudo=True, timeout=20.0)
+        if rc == 0:
+            return True, out or f"Switched sleep mode to {mode}."
+        return False, out or f"Sleep mode change failed with exit code {rc}."
+
+    def build_wifi_sleep_hook_command(self) -> str:
+        """Build root command installing the systemd-sleep brcmfmac teardown hook."""
+        script = (
+            "#!/bin/sh\n"
+            "# PinePhone Pro safer Wi-Fi teardown across deep suspend/resume\n"
+            "PATH=/usr/sbin:/usr/bin:/sbin:/bin\n"
+            'case "$1" in\n'
+            "    pre)\n"
+            '        logger -t pinephone-sleep "pre-$2: unloading brcmfmac_wcc and brcmfmac"\n'
+            "        if command -v ip >/dev/null 2>&1; then\n"
+            "            ip link set wlan0 down 2>/dev/null || true\n"
+            "        elif command -v ifconfig >/dev/null 2>&1; then\n"
+            "            ifconfig wlan0 down 2>/dev/null || true\n"
+            "        fi\n"
+            "        modprobe -r brcmfmac_wcc 2>/dev/null || true\n"
+            "        modprobe -r brcmfmac 2>/dev/null || true\n"
+            "        ;;\n"
+            "    post)\n"
+            '        logger -t pinephone-sleep "post-$2: reloading brcmfmac"\n'
+            "        modprobe brcmfmac 2>/dev/null || true\n"
+            "        modprobe brcmfmac_wcc 2>/dev/null || true\n"
+            "        ;;\n"
+            "esac\n"
+            "exit 0\n"
+        )
+        escaped = script.replace("'", "'\"'\"'")
+        return (
+            "mkdir -p /usr/lib/systemd/system-sleep && "
+            f"printf '%s' '{escaped}' > /usr/lib/systemd/system-sleep/50-pinephone-brcmfmac.sh && "
+            "chmod 0755 /usr/lib/systemd/system-sleep/50-pinephone-brcmfmac.sh"
+        )
+
     def _check_deep_sleep_suspend(self) -> DiagnosticItem:
-        mem_sleep = _read_text(self.sys_root / "power" / "mem_sleep", "unknown")
-        deep_active = "[deep]" in mem_sleep
+        active_mode, persisted_mode, mem_sleep = self.get_sleep_mode()
         rc, gs_out, _ = self.runner(["gsettings", "get", "sm.puri.phosh", "enable-suspend"], 2.0)
         suspend_enabled = (rc == 0 and gs_out.strip().lower() == "true")
 
-        if not deep_active:
+        if active_mode == "s2idle" and persisted_mode == "s2idle":
+            return DiagnosticItem(
+                id="deep_sleep_suspend",
+                category="battery",
+                title="Sleep Mode: s2idle (Most Reliable)",
+                status="ok",
+                current_value=f"mem_sleep={mem_sleep}, persisted=s2idle, enable-suspend={gs_out or 'unknown'}",
+                recommended_value="s2idle (reliable) or deep (battery)",
+                summary="s2idle sleep mode is intentionally selected to prevent RK3399/RK818 deep-sleep hangs (higher standby draw).",
+            )
+        if active_mode != "deep":
             return DiagnosticItem(
                 id="deep_sleep_suspend",
                 category="battery",
                 title="Kernel Deep Sleep Not Active",
                 status="warn",
-                current_value=f"mem_sleep={mem_sleep}",
+                current_value=f"mem_sleep={mem_sleep}, persisted={persisted_mode}",
                 recommended_value="[deep]",
                 summary="System sleep uses s2idle instead of deep sleep, draining 200-400 mA in standby.",
                 fix_available=True,
                 requires_root=True,
                 fix_label="Enable Deep Sleep",
-                fix_command=f"echo deep > {self.sys_root}/power/mem_sleep",
+                fix_command=self.build_sleep_mode_command("deep"),
                 is_optimization=True,
             )
         if rc == 0 and not suspend_enabled:
@@ -517,9 +604,41 @@ class SystemDiagnostics:
             category="battery",
             title="Deep Sleep & Phosh Suspend",
             status="ok",
-            current_value=f"mem_sleep={mem_sleep}, enable-suspend={gs_out or 'unknown'}",
+            current_value=f"mem_sleep={mem_sleep}, persisted={persisted_mode}, enable-suspend={gs_out or 'unknown'}",
             recommended_value="[deep] + enable-suspend=true",
             summary="Deep S3 sleep and Phosh suspend are properly configured.",
+        )
+
+    def _check_wifi_sleep_hook(self) -> DiagnosticItem:
+        active_mode, _, _ = self.get_sleep_mode()
+        hook = self.usr_root / self.BRCM_SLEEP_HOOK_REL
+        exists = hook.is_file()
+        executable = exists and os.access(hook, os.X_OK)
+        has_brcm = exists and ("brcmfmac" in _read_text(hook, ""))
+        if not exists or not executable or not has_brcm:
+            return DiagnosticItem(
+                id="wifi_sleep_hook",
+                category="battery",
+                title="Wi-Fi Deep Suspend Hook Missing",
+                status="warn" if active_mode == "deep" else "info",
+                current_value=f"hook={'yes' if exists else 'no'}, exec={'yes' if executable else 'no'}",
+                recommended_value=f"/{self.BRCM_SLEEP_HOOK_REL} (0755)",
+                summary="Unloading brcmfmac_wcc + brcmfmac in systemd-sleep prevents SDIO deep-suspend deadlocks.",
+                details="Without clean SDIO Wi-Fi teardown before deep S3 entry, RK3399/AP6255 can hang on suspend.",
+                fix_available=True,
+                requires_root=True,
+                fix_label="Install Wi-Fi Sleep Hook",
+                fix_command=self.build_wifi_sleep_hook_command(),
+                is_optimization=True,
+            )
+        return DiagnosticItem(
+            id="wifi_sleep_hook",
+            category="battery",
+            title="Wi-Fi Suspend Teardown Hook",
+            status="ok",
+            current_value=f"{hook} (0755, brcmfmac_wcc + brcmfmac)",
+            recommended_value="installed & executable",
+            summary="brcmfmac Wi-Fi driver is cleanly unloaded before sleep and reloaded on wake.",
         )
 
     def _check_modem_status(self, snap: TelemetrySnapshot) -> DiagnosticItem:
@@ -980,6 +1099,34 @@ class SystemDiagnostics:
             summary="Heavy idle services and boot blockers are disabled or socket-activated.",
         )
 
+    def _check_power_profiles_daemon(self) -> DiagnosticItem:
+        rc, out, _ = self.runner(["systemctl", "is-active", "power-profiles-daemon"], 2.0)
+        active = rc == 0 and out.strip() == "active"
+        if not active:
+            return DiagnosticItem(
+                id="power_profiles_daemon",
+                category="services",
+                title="Power Profiles Daemon Not Active",
+                status="info",
+                current_value=f"power-profiles-daemon={out or 'inactive'}",
+                recommended_value="active (enabled)",
+                summary="Installing power-profiles-daemon resolves gsd-power DBus warnings and enables Phosh power-saver profiles.",
+                fix_available=True,
+                requires_root=True,
+                fix_label="Install Power Profiles",
+                fix_command="apt-get update && apt-get install -y power-profiles-daemon && systemctl enable --now power-profiles-daemon",
+                is_optimization=True,
+            )
+        return DiagnosticItem(
+            id="power_profiles_daemon",
+            category="services",
+            title="Power Profiles Daemon",
+            status="ok",
+            current_value="active",
+            recommended_value="active",
+            summary="UPower PowerProfiles DBus service is active for Phosh/gsd-power profile switching.",
+        )
+
     def _check_failed_services(self) -> DiagnosticItem:
         rc_s, sys_failed, _ = self.runner(["systemctl", "--failed", "--no-legend", "--plain"], 2.0)
         rc_u, usr_failed, _ = self.runner(["systemctl", "--user", "--failed", "--no-legend", "--plain"], 2.0)
@@ -1133,7 +1280,9 @@ class SystemDiagnostics:
         lru_int = _read_int(lru_p, -1) if lru_raw else -1
 
         thp_needs = thp_p.exists() and thp_val == "always"
-        lru_needs = lru_p.exists() and 0 <= lru_int < 7
+        # RK3399 (ARMv8.0) has no HW access-flag support, so only 0x0001 is
+        # achievable; 'y' enables every feature this kernel/CPU supports.
+        lru_needs = lru_p.exists() and lru_int == 0
         conf_needs = thp_p.exists() and not conf.exists()
 
         if thp_needs or lru_needs or conf_needs:
@@ -1143,7 +1292,7 @@ class SystemDiagnostics:
             if defrag_p.exists():
                 lines.append("w /sys/kernel/mm/transparent_hugepage/defrag - - - - defer+madvise")
             if lru_p.exists():
-                lines.append("w /sys/kernel/mm/lru_gen/enabled - - - - 7")
+                lines.append("w /sys/kernel/mm/lru_gen/enabled - - - - y")
             body = "\\n".join(lines) + "\\n"
             cmd = (
                 f"printf '{body}' > /etc/tmpfiles.d/pinephonepro-kernel-mm.conf "
@@ -1156,8 +1305,8 @@ class SystemDiagnostics:
                 title="THP & Multi-Gen LRU Kernel MM",
                 status="info",
                 current_value=cur,
-                recommended_value="THP=madvise (defer+madvise), MGLRU=0x0007",
-                summary="Switch THP from [always] to madvise and enable full MGLRU flags (0x0007) for 4 GB RAM + ZRAM.",
+                recommended_value="THP=madvise (defer+madvise), MGLRU enabled",
+                summary="Switch THP from [always] to madvise and keep MGLRU enabled for 4 GB RAM + ZRAM.",
                 details="Prevents 2 MiB anonymous bloat, khugepaged wakeups, and poor ZRAM compression on 4 GB RAM.",
                 fix_available=bool(lines),
                 requires_root=True,
@@ -1171,8 +1320,8 @@ class SystemDiagnostics:
             title="THP & Multi-Gen LRU Kernel MM",
             status="ok",
             current_value=f"THP={thp_val or 'n/a'}, MGLRU={lru_raw or 'n/a'}",
-            recommended_value="THP=madvise, MGLRU=0x0007",
-            summary="Transparent Huge Pages (madvise) and full MGLRU (0x0007) are persisted.",
+            recommended_value="THP=madvise, MGLRU enabled",
+            summary="Transparent Huge Pages (madvise) and MGLRU are persisted.",
         )
 
     def _check_vm_writeback_watermark(self) -> DiagnosticItem:
@@ -1345,6 +1494,59 @@ class SystemDiagnostics:
             current_value=sensor_desc,
             recommended_value="<= 20 Hz",
             summary="IMU accelerometer/gyro sampling rate is tuned for low idle interrupt wakeups.",
+        )
+
+    # BCM43455 (AW-CM256SM) is a shared Wi-Fi/BT die. The Raspberry Pi BT patch
+    # shipped by Debian's bluez-firmware reconfigures it for the Pi board and
+    # leaves brcmfmac's SDIO side unresponsive (-110 timeouts, wlan0 'unavailable').
+    _WIFI_BT_FIX_CMD = (
+        "dpkg-divert --local --rename "
+        "--divert /usr/lib/firmware/brcm/BCM4345C0.hcd.rpi-disabled "
+        "--add /usr/lib/firmware/brcm/BCM4345C0.hcd; "
+        "echo serial0-0 > /sys/bus/serial/drivers/hci_uart_bcm/unbind; "
+        "echo fe310000.mmc > /sys/bus/platform/drivers/dwmmc_rockchip/unbind; sleep 3; "
+        "echo fe310000.mmc > /sys/bus/platform/drivers/dwmmc_rockchip/bind; sleep 8; "
+        "echo serial0-0 > /sys/bus/serial/drivers/hci_uart_bcm/bind"
+    )
+
+    def _check_wifi_bt_firmware(self) -> DiagnosticItem:
+        hcd = self.firmware_root / "brcm" / "BCM4345C0.hcd"
+        rpi_patch = False
+        try:
+            if hcd.is_file():
+                rpi_patch = b"Raspberry" in hcd.read_bytes()
+        except OSError:
+            pass
+        operstate = _read_text(self.sys_root / "class" / "net" / "wlan0" / "operstate", "missing")
+
+        if rpi_patch:
+            return DiagnosticItem(
+                id="wifi_bt_firmware",
+                category="kernel",
+                title="Raspberry Pi BT Patch Breaks Wi-Fi",
+                status="error",
+                current_value=f"{hcd} (Raspberry Pi 3+ patch), wlan0={operstate}",
+                recommended_value="no BCM4345C0.hcd (BT runs on ROM firmware)",
+                summary=(
+                    "bluez-firmware installed a Raspberry Pi Bluetooth patch for the shared "
+                    "BCM43455 chip; once it loads, the Wi-Fi firmware stops responding."
+                ),
+                details=(
+                    "dmesg shows 'brcmf_sdio_bus_rxctl: resumed on timeout' / -110 errors. "
+                    "The fix diverts the file (survives package upgrades) and power-cycles the chip."
+                ),
+                fix_available=True,
+                requires_root=True,
+                fix_label="Disable Pi BT Patch & Reset Wi-Fi",
+                fix_command=self._WIFI_BT_FIX_CMD,
+            )
+        return DiagnosticItem(
+            id="wifi_bt_firmware",
+            category="kernel",
+            title="Wi-Fi/BT Firmware",
+            status="ok",
+            current_value=f"no foreign BT patch, wlan0={operstate}",
+            summary="No conflicting Bluetooth patch firmware for the BCM43455 combo chip.",
         )
 
     def _check_wifi_tcp_modules(self) -> DiagnosticItem:

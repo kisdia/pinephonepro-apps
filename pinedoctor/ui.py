@@ -54,6 +54,7 @@ class PineDoctorWindow(Adw.ApplicationWindow):
         self._telem_timer_id: Optional[int] = None
         self._filter_btns: Dict[str, Gtk.ToggleButton] = {}
         self._suppress_filter = False
+        self._suppress_sleep_toggle = False
         self._log_lines: List[str] = []
 
         self.set_default_size(360, 680)
@@ -207,6 +208,38 @@ class PineDoctorWindow(Adw.ApplicationWindow):
     def _build_optimize_tab(self) -> None:
         outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_top=10, margin_bottom=10, margin_start=10, margin_end=10)
 
+        # Sleep Mode Switcher (Deep vs s2idle)
+        sleep_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        sleep_card.add_css_class("diag-card")
+        sleep_hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        sleep_title = Gtk.Label(label="System Sleep Mode", xalign=0, hexpand=True)
+        sleep_title.add_css_class("heading")
+        self.sleep_mode_badge = Gtk.Label(label="--")
+        self.sleep_mode_badge.add_css_class("pill-status")
+        self.sleep_mode_badge.add_css_class("pill-info")
+        sleep_hdr.append(sleep_title)
+        sleep_hdr.append(self.sleep_mode_badge)
+        sleep_card.append(sleep_hdr)
+
+        self.sleep_mode_desc = Gtk.Label(
+            label="Deep saves battery (with Wi-Fi teardown hook); s2idle avoids RK3399 deep-sleep hangs.",
+            xalign=0,
+            wrap=True,
+        )
+        self.sleep_mode_desc.add_css_class("dim-label")
+        sleep_card.append(self.sleep_mode_desc)
+
+        sleep_toggle_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, homogeneous=True)
+        sleep_toggle_row.add_css_class("linked")
+        self.sleep_deep_btn = Gtk.ToggleButton(label="Deep (Battery)")
+        self.sleep_s2idle_btn = Gtk.ToggleButton(label="s2idle (Reliable)")
+        self.sleep_deep_btn.connect("toggled", self._on_sleep_mode_toggled, "deep")
+        self.sleep_s2idle_btn.connect("toggled", self._on_sleep_mode_toggled, "s2idle")
+        sleep_toggle_row.append(self.sleep_deep_btn)
+        sleep_toggle_row.append(self.sleep_s2idle_btn)
+        sleep_card.append(sleep_toggle_row)
+        outer.append(sleep_card)
+
         btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8, halign=Gtk.Align.CENTER)
         self.apply_user_btn = Gtk.Button(label="Apply User Fixes")
         self.apply_user_btn.add_css_class("suggested-action")
@@ -245,6 +278,7 @@ class PineDoctorWindow(Adw.ApplicationWindow):
         outer.append(log_scr)
 
         self.view_stack.add_titled_with_icon(outer, "optimize", "Optimize", "emblem-system-symbolic")
+        self._refresh_sleep_mode_ui()
 
     # ------------------------------------------------------------------
     # State & Scanning
@@ -389,6 +423,7 @@ class PineDoctorWindow(Adw.ApplicationWindow):
         n_ok = sum(1 for i in self._items if i.status == "ok")
         self.overview_counts.set_text(f"{n_err} errors · {n_warn} warnings · {n_opt} fixes available · {n_ok} OK")
 
+        self._refresh_sleep_mode_ui()
         self._render_diagnostic_lists()
 
     def _make_item_card(self, item: DiagnosticItem) -> Gtk.Widget:
@@ -493,6 +528,111 @@ class PineDoctorWindow(Adw.ApplicationWindow):
         if disp is not None:
             disp.get_clipboard().set(text)
             self.toast_overlay.add_toast(Adw.Toast(title=toast_msg))
+
+    def _refresh_sleep_mode_ui(self) -> None:
+        active_mode, persisted_mode, raw_mem = self.diag.get_sleep_mode()
+        self._suppress_sleep_toggle = True
+        try:
+            self.sleep_deep_btn.set_active(active_mode == "deep")
+            self.sleep_s2idle_btn.set_active(active_mode == "s2idle")
+        finally:
+            self._suppress_sleep_toggle = False
+
+        for cls in ("pill-ok", "pill-info", "pill-warn"):
+            self.sleep_mode_badge.remove_css_class(cls)
+        if active_mode == "deep":
+            self.sleep_mode_badge.set_text("DEEP")
+            self.sleep_mode_badge.add_css_class("pill-ok")
+            self.sleep_mode_desc.set_text(
+                f"Active: deep ({raw_mem}) · Persisted: {persisted_mode}. Low standby draw with brcmfmac teardown hook."
+            )
+        elif active_mode == "s2idle":
+            self.sleep_mode_badge.set_text("S2IDLE")
+            self.sleep_mode_badge.add_css_class("pill-info")
+            self.sleep_mode_desc.set_text(
+                f"Active: s2idle ({raw_mem}) · Persisted: {persisted_mode}. Most reliable sleep; avoids RK3399 deep-sleep hangs."
+            )
+        else:
+            self.sleep_mode_badge.set_text(active_mode.upper() or "UNKNOWN")
+            self.sleep_mode_badge.add_css_class("pill-warn")
+            self.sleep_mode_desc.set_text(f"Kernel mem_sleep: {raw_mem} · Persisted: {persisted_mode}.")
+
+        can_toggle = not self._fix_busy
+        self.sleep_deep_btn.set_sensitive(can_toggle)
+        self.sleep_s2idle_btn.set_sensitive(can_toggle)
+
+    def _on_sleep_mode_toggled(self, btn: Gtk.ToggleButton, mode: str) -> None:
+        if self._suppress_sleep_toggle:
+            return
+        if not btn.get_active():
+            self._refresh_sleep_mode_ui()
+            return
+        active_mode, persisted_mode, _ = self.diag.get_sleep_mode()
+        if active_mode == mode and persisted_mode == mode:
+            self._refresh_sleep_mode_ui()
+            return
+        if self._fix_busy:
+            self._refresh_sleep_mode_ui()
+            return
+        if not self.sudo.is_unlocked:
+            self._refresh_sleep_mode_ui()
+            self.toast_overlay.add_toast(Adw.Toast(title="Unlock Root first to change sleep mode"))
+            self.open_root_dialog()
+            return
+
+        note = (
+            "Deep sleep gives the lowest standby drain (~10-25 mA) paired with the brcmfmac Wi-Fi suspend hook."
+            if mode == "deep"
+            else "s2idle is the most reliable suspend mode and avoids RK3399/RK818 deep-sleep hangs (higher standby drain)."
+        )
+        cmd = self.diag.build_sleep_mode_command(mode)
+        dlg = Adw.AlertDialog.new(
+            f"Switch Sleep Mode to {mode}?",
+            f"{note}\n\nCommand:\n{cmd}",
+        )
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("apply", f"Use {mode}")
+        dlg.set_default_response("cancel")
+        dlg.set_close_response("cancel")
+        dlg.set_response_appearance("apply", Adw.ResponseAppearance.SUGGESTED)
+
+        def on_resp(_d, resp: str) -> None:
+            if resp == "apply":
+                self._execute_sleep_mode_switch(mode)
+            else:
+                self._refresh_sleep_mode_ui()
+
+        dlg.connect("response", on_resp)
+        dlg.present(self)
+
+    def _execute_sleep_mode_switch(self, mode: str) -> None:
+        self._fix_busy = True
+        self.apply_user_btn.set_sensitive(False)
+        self.apply_root_btn.set_sensitive(False)
+        self._refresh_sleep_mode_ui()
+        self._render_diagnostic_lists()
+
+        def work() -> None:
+            ok, out = self.diag.set_sleep_mode(mode, self.sudo)
+            GLib.idle_add(done, ok, out)
+
+        def done(ok: bool, out: str) -> bool:
+            if self._cleaned_up:
+                return False
+            self._fix_busy = False
+            self.apply_user_btn.set_sensitive(True)
+            self.apply_root_btn.set_sensitive(True)
+            status = "OK" if ok else "FAIL"
+            snippet = out.splitlines()[-1][:140] if out else ""
+            self._append_log(f"[{status}] Sleep mode -> {mode}: {snippet}")
+            self.toast_overlay.add_toast(
+                Adw.Toast(title=f"Sleep mode set to {mode}" if ok else f"Sleep mode failed: {snippet}")
+            )
+            self._refresh_sleep_mode_ui()
+            self.run_scan_async()
+            return False
+
+        threading.Thread(target=work, daemon=True).start()
 
     def open_root_dialog(self) -> None:
         if self.sudo.is_unlocked:
@@ -645,6 +785,7 @@ class PineDoctorWindow(Adw.ApplicationWindow):
             self._fix_busy = False
             self.apply_user_btn.set_sensitive(True)
             self.apply_root_btn.set_sensitive(True)
+            self._refresh_sleep_mode_ui()
             ok_n = sum(1 for _, ok, _ in results if ok)
             for title, ok, out in results:
                 status = "OK" if ok else "FAIL"

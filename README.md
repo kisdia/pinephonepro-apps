@@ -162,6 +162,11 @@ Fast native GTK4 + Libadwaita home-screen organizer, app icon customizer, and Ph
 - **Per-App Icon Customizer & SVG Icon Studio**: swaps any system or user app's icon safely via `~/.local/share/applications/` overrides (with one-tap Reset to Original) using custom `.svg`/`.png`/`.jpg`/`.webp` images, an instant **Custom SVG Icon Studio** (20 glyphs × 8 gradient palettes × 3 shapes), or installed system/theme icon names
 - **Wallpaper & Shell Styling**: one-tap wallpaper switcher synced to both home and lockscreen, Light/Dark color-scheme toggle, icon theme switcher, and text scaling factor control
 
+### 23. PineDocs (`org.pinephone.PineDocs`)
+Fast, 100% offline GTK4 + Libadwaita PinePhone Pro documentation browser and full-text search reference (`SQLite FTS5`):
+- **Pre-Bundled Complete Reference (`pinedocs/data/bundled_docs.json.gz`)**: works completely offline out of the box with all 78+ sections of official PINE64 Single-Page documentation (`pine64.org/documentation/PinePhone_Pro/_full/`), PINE64 Wiki hardware/modem/AT/VoLTE/GPS guides, Tow-Boot SPI & USB recovery docs, megi's (`xnux.eu`) EG25-G power sequence docs, plus curated guides for **Mobian**, **Building `linux-rockchip` & mainline kernels**, **RK3399S/RK818/FUSB302/brcmfmac/IMX258 drivers**, **complete firmware matrix & RPi `bluez-firmware` compatibility guard**, **DIP privacy switches (1–6)**, and local repo docs
+- **Instant SQLite FTS5 Search & Native Reader**: BM25-ranked instant prefix search with highlighted context snippets, category filter chips, `A-`/`A+` zoom, in-article Find highlight, bookmarks, Prev/Next chapter navigation, horizontally scrollable hardware tables, one-tap Copy on every command block, and optional online sync without ever overwriting local docs when offline
+
 ## Documentation, Proposals & Kernel Patches
 
 - **Changelog**: [`CHANGELOG.md`](CHANGELOG.md) — detailed log of recent app, game, UI, and shell additions.
@@ -193,7 +198,7 @@ chmod +x install.sh
 ./install.sh
 ```
 
-Then launch `PineCamera`, `PineNav`, `Nextcloud`, `Nextcloud Talk`, `VPN & Hotspot`, `PineTube`, `PineIDE`, `PineMail`, `PineCal`, `PineWhatsApp`, `PineBrowse`, `PineDoctor`, `Trip.com`, `PineFit`, `PineGuard`, `PineNews`, `PineNotes`, `PineTerm`, `PineShark`, `PineContacts`, `SHARDLINE`, or `PinePoint` from Phosh or via CLI (`pinecamera`, `pinenav`, `pinecloud`, `pinetalk`, `pinenet`, `pinetube`, `pineide`, `pinemail`, `pinecal`, `pinewhatsapp`, `pinebrowse`, `pinedoctor`, `pinetrip`, `pinefit`, `pineguard`, `pinenews`, `pinenotes`, `pineterm`, `pineshark`, `pinecontacts`, `shardline`, `pinepoint`). See [`DEPLOYMENT.md`](DEPLOYMENT.md) for a full new-phone walkthrough.
+Then launch `PineCamera`, `PineNav`, `Nextcloud`, `Nextcloud Talk`, `VPN & Hotspot`, `PineTube`, `PineIDE`, `PineMail`, `PineCal`, `PineWhatsApp`, `PineBrowse`, `PineDoctor`, `Trip.com`, `PineFit`, `PineGuard`, `PineNews`, `PineNotes`, `PineTerm`, `PineShark`, `PineContacts`, `PineCall`, `PineStyle`, `PineDocs`, `SHARDLINE`, or `PinePoint` from Phosh or via CLI (`pinecamera`, `pinenav`, `pinecloud`, `pinetalk`, `pinenet`, `pinetube`, `pineide`, `pinemail`, `pinecal`, `pinewhatsapp`, `pinebrowse`, `pinedoctor`, `pinetrip`, `pinefit`, `pineguard`, `pinenews`, `pinenotes`, `pineterm`, `pineshark`, `pinecontacts`, `pinecall`, `pinestyle`, `pinedocs`, `shardline`, `pinepoint`). See [`DEPLOYMENT.md`](DEPLOYMENT.md) for a full new-phone walkthrough.
 
 ---
 

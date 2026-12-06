@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=PineDocs
+Comment=Offline PinePhone Pro Documentation, Kernel, Driver & Firmware Search
+Exec=/home/mobian/.local/bin/pinedocs
+Icon=org.pinephone.PineDocs
+Terminal=false
+Categories=System;Documentation;Utility;
+Keywords=PinePhone;Documentation;Manual;Kernel;Drivers;Firmware;Mobian;Modem;
+StartupNotify=true
+StartupWMClass=org.pinephone.PineDocs
+X-Purism-FormFactor=Workstation;Mobile;

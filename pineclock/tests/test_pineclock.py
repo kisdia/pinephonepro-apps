@@ -287,8 +287,10 @@ class TestApp(PineClockApp):
                 return True
             if n == 3:
                 dlg = win.get_visible_dialog()
-                if dlg is not None:
-                    dlg.close()
+                assert dlg is not None, "Expected New Alarm dialog to be visible"
+                dlg_min_w = dlg.measure(Gtk.Orientation.HORIZONTAL, -1)[0]
+                assert dlg_min_w <= 350, f"Alarm dialog width > 350px: {dlg_min_w}"
+                dlg.close()
                 win.view_stack.set_visible_child_name("tasks")
                 return True
             if n == 4:

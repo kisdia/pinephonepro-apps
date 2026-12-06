@@ -16,7 +16,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 gi.require_version("Gdk", "4.0")
 
-from gi.repository import Adw, Gdk, Gio, GLib, Gtk
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango
 
 from . import APP_ID, APP_NAME
 from .audio import ALARM_TONE_LABELS, ALARM_TONES, AlarmPlayer
@@ -854,8 +854,8 @@ class PineClockWindow(Adw.ApplicationWindow):
         al = existing or AlarmItem(id=new_id("alarm"))
         dlg = Adw.Dialog(
             title="New Alarm" if is_new else "Edit Alarm",
-            content_width=344,
-            content_height=560,
+            content_width=340,
+            content_height=540,
         )
         tv = Adw.ToolbarView()
         hb = Adw.HeaderBar()
@@ -872,8 +872,8 @@ class PineClockWindow(Adw.ApplicationWindow):
             spacing=10,
             margin_top=10,
             margin_bottom=14,
-            margin_start=12,
-            margin_end=12,
+            margin_start=10,
+            margin_end=10,
         )
 
         # Time pickers
@@ -908,16 +908,31 @@ class PineClockWindow(Adw.ApplicationWindow):
         tone_hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         tone_title = Gtk.Label(label="Alarm Tone (10 built-in)", xalign=0, hexpand=True)
         tone_title.add_css_class("heading")
+        tone_title.set_ellipsize(Pango.EllipsizeMode.END)
         preview_btn = Gtk.Button(label="▶ Preview")
         preview_btn.add_css_class("pill")
         tone_hdr.append(tone_title)
         tone_hdr.append(preview_btn)
         tone_card.append(tone_hdr)
 
-        tone_dd = Gtk.DropDown.new_from_strings([f"{name} — {desc}" for _, name, desc in ALARM_TONES])
+        tone_dd = Gtk.DropDown.new_from_strings([name for _, name, _ in ALARM_TONES])
         sel_i = next((i for i, (tid, _, _) in enumerate(ALARM_TONES) if tid == al.tone_id), 0)
         tone_dd.set_selected(sel_i)
+        tone_dd.set_hexpand(True)
         tone_card.append(tone_dd)
+
+        tone_desc_lbl = Gtk.Label(
+            label=ALARM_TONES[sel_i][2],
+            xalign=0,
+            wrap=True,
+        )
+        tone_desc_lbl.add_css_class("dim-label")
+        tone_desc_lbl.add_css_class("meta-line")
+        tone_dd.connect(
+            "notify::selected",
+            lambda dd, _p: tone_desc_lbl.set_label(ALARM_TONES[dd.get_selected()][2]),
+        )
+        tone_card.append(tone_desc_lbl)
         box.append(tone_card)
 
         # Gentle Wake-Up section
@@ -968,19 +983,26 @@ class PineClockWindow(Adw.ApplicationWindow):
         vol_row.append(vol_scale)
         box.append(vol_row)
 
-        misc_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        opts_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        opts_card.add_css_class("clock-card")
+
+        snooze_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         sn_lbl = Gtk.Label(label="Snooze (min)", xalign=0, hexpand=True)
         sn_lbl.add_css_class("dim-label")
         sn_spin = Gtk.SpinButton.new_with_range(1, 30, 1)
         sn_spin.set_value(al.snooze_min)
-        vib_lbl = Gtk.Label(label="Vibrate")
+        snooze_row.append(sn_lbl)
+        snooze_row.append(sn_spin)
+        opts_card.append(snooze_row)
+
+        vibrate_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        vib_lbl = Gtk.Label(label="Vibrate", xalign=0, hexpand=True)
         vib_lbl.add_css_class("dim-label")
         vib_sw = Gtk.Switch(active=al.vibrate, valign=Gtk.Align.CENTER)
-        misc_row.append(sn_lbl)
-        misc_row.append(sn_spin)
-        misc_row.append(vib_lbl)
-        misc_row.append(vib_sw)
-        box.append(misc_row)
+        vibrate_row.append(vib_lbl)
+        vibrate_row.append(vib_sw)
+        opts_card.append(vibrate_row)
+        box.append(opts_card)
 
         preview_btn.connect(
             "clicked",

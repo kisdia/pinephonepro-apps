@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b132b"/>
+      <stop offset="100%" stop-color="#050814"/>
+    </linearGradient>
+    <radialGradient id="earth" cx="42%" cy="38%" r="58%">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="55%" stop-color="#1d4ed8"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </radialGradient>
+    <linearGradient id="aurora" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#10b981" stop-opacity="0"/>
+      <stop offset="45%" stop-color="#34d399" stop-opacity="0.95"/>
+      <stop offset="75%" stop-color="#38bdf8" stop-opacity="0.9"/>
+      <stop offset="100%" stop-color="#c084fc" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="sun" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#fde047"/>
+      <stop offset="100%" stop-color="#f97316"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="28" fill="url(#bg)"/>
+  <!-- Stars -->
+  <circle cx="22" cy="24" r="1.5" fill="#e2e8f0" opacity="0.8"/>
+  <circle cx="106" cy="22" r="1.8" fill="#fde68a" opacity="0.9"/>
+  <circle cx="18" cy="96" r="1.4" fill="#93c5fd" opacity="0.7"/>
+  <circle cx="110" cy="94" r="1.6" fill="#e2e8f0" opacity="0.75"/>
+  <!-- Outer atmospheric glow -->
+  <circle cx="64" cy="68" r="41" fill="none" stroke="#38bdf8" stroke-width="5" opacity="0.22"/>
+  <!-- Earth sphere -->
+  <circle cx="64" cy="68" r="36" fill="url(#earth)"/>
+  <!-- Continents -->
+  <path d="M47 47c7-4 17-3 22 3 4 4 2 11-3 14-5 3-11 2-14 7-3 5-1 13-6 15-4 1-9-6-10-13-1-9 3-21 11-26z" fill="#22c55e" opacity="0.82"/>
+  <path d="M74 52c8-2 17 4 19 12 2 9-3 19-10 22-6 3-11-3-12-9-1-6 4-11 2-17-1-4-3-7 1-8z" fill="#4ade80" opacity="0.75"/>
+  <!-- Aurora ribbon across polar crest -->
+  <path d="M35 45c14-12 44-12 58 0" fill="none" stroke="url(#aurora)" stroke-width="5" stroke-linecap="round"/>
+  <!-- Warm sun orb + cloud puff at top-right -->
+  <circle cx="88" cy="36" r="13" fill="url(#sun)"/>
+  <path d="M62 84h30c5.5 0 10-4.2 10-9.4 0-4.9-3.9-8.9-8.8-9.3-1.7-5.6-6.9-9.5-13-9.5-7.4 0-13.4 5.8-13.6 13-4.6.7-8.1 4.6-8.1 9.3 0 5.2 4.3 5.9 3.5 5.9z" fill="#f8fafc" opacity="0.93"/>
+  <!-- Subtle rain drops -->
+  <path d="M70 92l-2 7M79 92l-2 7M88 92l-2 7" stroke="#38bdf8" stroke-width="3" stroke-linecap="round"/>
+</svg>

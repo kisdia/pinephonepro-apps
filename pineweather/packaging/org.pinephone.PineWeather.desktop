@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=PineWeather
+Comment=3D Globe Weather, 72h Forecast, Storm Alerts & NOAA Space Weather
+Exec=/home/mobian/.local/bin/pineweather
+Icon=org.pinephone.PineWeather
+Terminal=false
+Categories=Utility;Science;GTK;
+Keywords=Weather;Globe;Forecast;Rain;Wind;Storm;Aurora;Space;
+StartupNotify=true
+StartupWMClass=org.pinephone.PineWeather
+X-Purism-FormFactor=Workstation;Mobile;

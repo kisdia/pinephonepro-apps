@@ -27,6 +27,13 @@ Native, mobile-first GTK4 + Libadwaita applications tailored for the **PinePhone
     <td align="center"><img src="screenshots/pineguard.jpg" alt="PineGuard Security Cam" width="210" /><br /><sub><b>PineGuard Security Cam</b></sub></td>
     <td align="center"><img src="screenshots/pinenews.jpg" alt="PineNews Bias & Blindspots" width="210" /><br /><sub><b>PineNews Bias &amp; Blindspots</b></sub></td>
     <td align="center"><img src="screenshots/pinenotes.png" alt="PineNotes Fast Scratchpad" width="210" /><br /><sub><b>PineNotes Fast Scratchpad</b></sub></td>
+    <td align="center"><img src="screenshots/pineclock.png" alt="PineClock 3D Globe" width="210" /><br /><sub><b>PineClock 3D Globe</b></sub></td>
+  </tr>
+</table>
+
+<table>
+  <tr>
+    <td align="center"><img src="screenshots/pineweather.png" alt="PineWeather 3D Globe" width="210" /><br /><sub><b>PineWeather 3D Globe</b></sub></td>
   </tr>
 </table>
 
@@ -173,6 +180,12 @@ Mobile-first GTK4 + Libadwaita World Clock, Gentle Wake-Up Alarms, Tasks, Stopwa
 - **Alarms & Gentle Wake-Up (`audio.py`)**: 10 procedural PipeWire/PCM alarm tones (*Sunrise Harp*, *Tibetan Bowl*, *Ocean Chimes*, *Forest Dawn*, *Crystal Marimba*, *Cosmic Pulse*, *Classic Bell*, *Digital Radar*, *Beacon Alert*, *Zen Piano*) with multi-stage **Gentle Wake-Up** that gradually ramps both volume and harmonic brightness/harshness over `30s–5m` (plus 12s test ramp & snooze/haptics)
 - **Tasks, Stopwatch & Timer**: quick-add tasks with priorities, due times & reminders; high-precision Cairo sweep Stopwatch with Fastest/Slowest lap detection; and Cairo countdown Timer with quick presets and selectable completion tone
 
+### 25. PineWeather (`org.pinephone.PineWeather`)
+Mobile-first GTK4 + Libadwaita 3D Weather Globe, 72-Hour Forecast, Storm Alerts & NOAA Space Weather monitor built on **globe.gl** + Open-Meteo + NOAA SWPC + GDACS:
+- **Interactive 3D Weather Globe (`globe_view.py`)**: real-time sRGB Day/Night + city-lights globe with bilinearly interpolated global **Temperature**, **Cloud Cover**, **Rain Intensity**, **Wind Flow** (animated directional arcs), and geomagnetic **Aurora Oval** space-weather overlays, tap-to-inspect anywhere on Earth, and non-overlapping stacked city temperature pills
+- **Hourly Slider & Next 3-Day Forecast**: interactive `0..71h` hourly scrub slider + timelapse playback driving both the 3D globe layers/solar terminator and live Temperature, Cloud Cover, Rain (`mm/h` & `%`), and Wind speed/gust cards alongside the Today + Next 3-Day forecast
+- **Storm Alerts & Live Space Weather (`weather_api.py`)**: severe storm/gale/flood/cyclone detection from Open-Meteo + GDACS plus live NOAA SWPC `R`/`S`/`G` scales, planetary `Kp` index, aurora edge latitude, solar wind speed, IMF `Bt`/`Bz`, GOES X-ray flare class, and 3-day space-weather outlook
+
 ## Documentation, Proposals & Kernel Patches
 
 - **Changelog**: [`CHANGELOG.md`](CHANGELOG.md) — detailed log of recent app, game, UI, and shell additions.
@@ -204,7 +217,7 @@ chmod +x install.sh
 ./install.sh
 ```
 
-Then launch `PineCamera`, `PineNav`, `Nextcloud`, `Nextcloud Talk`, `VPN & Hotspot`, `PineTube`, `PineIDE`, `PineMail`, `PineCal`, `PineWhatsApp`, `PineBrowse`, `PineDoctor`, `Trip.com`, `PineFit`, `PineGuard`, `PineNews`, `PineNotes`, `PineTerm`, `PineShark`, `PineContacts`, `PineCall`, `PineStyle`, `PineDocs`, `PineClock`, `SHARDLINE`, or `PinePoint` from Phosh or via CLI (`pinecamera`, `pinenav`, `pinecloud`, `pinetalk`, `pinenet`, `pinetube`, `pineide`, `pinemail`, `pinecal`, `pinewhatsapp`, `pinebrowse`, `pinedoctor`, `pinetrip`, `pinefit`, `pineguard`, `pinenews`, `pinenotes`, `pineterm`, `pineshark`, `pinecontacts`, `pinecall`, `pinestyle`, `pinedocs`, `pineclock`, `shardline`, `pinepoint`). See [`DEPLOYMENT.md`](DEPLOYMENT.md) for a full new-phone walkthrough.
+Then launch `PineCamera`, `PineNav`, `Nextcloud`, `Nextcloud Talk`, `VPN & Hotspot`, `PineTube`, `PineIDE`, `PineMail`, `PineCal`, `PineWhatsApp`, `PineBrowse`, `PineDoctor`, `Trip.com`, `PineFit`, `PineGuard`, `PineNews`, `PineNotes`, `PineTerm`, `PineShark`, `PineContacts`, `PineCall`, `PineStyle`, `PineDocs`, `PineClock`, `PineWeather`, `SHARDLINE`, or `PinePoint` from Phosh or via CLI (`pinecamera`, `pinenav`, `pinecloud`, `pinetalk`, `pinenet`, `pinetube`, `pineide`, `pinemail`, `pinecal`, `pinewhatsapp`, `pinebrowse`, `pinedoctor`, `pinetrip`, `pinefit`, `pineguard`, `pinenews`, `pinenotes`, `pineterm`, `pineshark`, `pinecontacts`, `pinecall`, `pinestyle`, `pinedocs`, `pineclock`, `pineweather`, `shardline`, `pinepoint`). See [`DEPLOYMENT.md`](DEPLOYMENT.md) for a full new-phone walkthrough.
 
 ---
 

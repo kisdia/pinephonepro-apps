@@ -92,6 +92,20 @@ exec /usr/bin/python3 -m pineclock.main "\$@"
 EOF
 sudo chmod 0755 /usr/local/bin/pineclock
 
+sudo tee /usr/local/bin/pineweather > /dev/null << EOF
+#!/usr/bin/env bash
+export PYTHONPATH="$REPO_DIR\${PYTHONPATH:+:\$PYTHONPATH}"
+exec /usr/bin/python3 -m pineweather.main "\$@"
+EOF
+sudo chmod 0755 /usr/local/bin/pineweather
+
+sudo tee /usr/local/bin/pineagent > /dev/null << EOF
+#!/usr/bin/env bash
+export PYTHONPATH="$REPO_DIR\${PYTHONPATH:+:\$PYTHONPATH}"
+exec /usr/bin/python3 -m pineagent.main "\$@"
+EOF
+sudo chmod 0755 /usr/local/bin/pineagent
+
 if [ -f "$REPO_DIR/pinebrowse/Cargo.toml" ] && command -v cargo >/dev/null 2>&1; then
   (cd "$REPO_DIR/pinebrowse" && cargo build --release)
   sudo install -m 0755 "$REPO_DIR/pinebrowse/target/release/pinebrowse" /usr/local/bin/pinebrowse
@@ -233,6 +247,8 @@ install -m 0644 "$REPO_DIR/pinecall/packaging/org.pinephone.PineCall.desktop" "$
 install -m 0644 "$REPO_DIR/pinestyle/packaging/org.pinephone.PineStyle.desktop" "$APP_DIR/"
 install -m 0644 "$REPO_DIR/pinedocs/packaging/org.pinephone.PineDocs.desktop" "$APP_DIR/"
 install -m 0644 "$REPO_DIR/pineclock/packaging/org.pinephone.PineClock.desktop" "$APP_DIR/"
+install -m 0644 "$REPO_DIR/pineweather/packaging/org.pinephone.PineWeather.desktop" "$APP_DIR/"
+install -m 0644 "$REPO_DIR/pineagent/packaging/org.pinephone.PineAgent.desktop" "$APP_DIR/"
 install -m 0644 "$REPO_DIR/pinecamera/packaging/org.pinephone.PineCamera.svg" "$ICON_DIR/"
 install -m 0644 "$REPO_DIR/pinenav/packaging/org.pinephone.PineNav.svg" "$ICON_DIR/"
 install -m 0644 "$REPO_DIR/pinecloud/packaging/org.pinephone.PineCloud.svg" "$ICON_DIR/"
@@ -259,9 +275,12 @@ install -m 0644 "$REPO_DIR/pinecall/packaging/org.pinephone.PineCall.svg" "$ICON
 install -m 0644 "$REPO_DIR/pinestyle/packaging/org.pinephone.PineStyle.svg" "$ICON_DIR/"
 install -m 0644 "$REPO_DIR/pinedocs/packaging/org.pinephone.PineDocs.svg" "$ICON_DIR/"
 install -m 0644 "$REPO_DIR/pineclock/packaging/org.pinephone.PineClock.svg" "$ICON_DIR/"
+install -m 0644 "$REPO_DIR/pineweather/packaging/org.pinephone.PineWeather.svg" "$ICON_DIR/"
+install -m 0644 "$REPO_DIR/pineagent/packaging/org.pinephone.PineAgent.svg" "$ICON_DIR/"
 SYSTEMD_USER_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 mkdir -p "$SYSTEMD_USER_DIR"
 install -m 0644 "$REPO_DIR/pinecall/packaging/pinecall-daemon.service" "$SYSTEMD_USER_DIR/"
+install -m 0644 "$REPO_DIR/pineagent/packaging/pineagent-daemon.service" "$SYSTEMD_USER_DIR/"
 systemctl --user daemon-reload 2>/dev/null || true
 install -m 0644 "$REPO_DIR/wallpapers/"*.jpg "$WALLPAPER_DIR/"
 
@@ -351,4 +370,18 @@ exec /usr/bin/python3 -m pineclock.main "\$@"
 EOF
 chmod 0755 "$HOME/.local/bin/pineclock"
 
-echo "Done! Launch with 'pinecamera', 'pinenav', 'pinecloud', 'pinetalk', 'pinenet', 'pinetube', 'pineide', 'pinemail', 'pinecal', 'pinewhatsapp', 'pinebrowse', 'pinedoctor', 'pinetrip', 'pinepdf', 'pinefit', 'pineguard', 'pinenews', 'pinenotes', 'pineterm', 'pineshark', 'pinecontacts', 'pinecall', 'pinestyle', 'pinedocs', 'pineclock', or 'pinepoint' (or via the app grid)."
+cat > "$HOME/.local/bin/pineweather" << EOF
+#!/usr/bin/env bash
+export PYTHONPATH="$REPO_DIR\${PYTHONPATH:+:\$PYTHONPATH}"
+exec /usr/bin/python3 -m pineweather.main "\$@"
+EOF
+chmod 0755 "$HOME/.local/bin/pineweather"
+
+cat > "$HOME/.local/bin/pineagent" << EOF
+#!/usr/bin/env bash
+export PYTHONPATH="$REPO_DIR\${PYTHONPATH:+:\$PYTHONPATH}"
+exec /usr/bin/python3 -m pineagent.main "\$@"
+EOF
+chmod 0755 "$HOME/.local/bin/pineagent"
+
+echo "Done! Launch with 'pinecamera', 'pinenav', 'pinecloud', 'pinetalk', 'pinenet', 'pinetube', 'pineide', 'pinemail', 'pinecal', 'pinewhatsapp', 'pinebrowse', 'pinedoctor', 'pinetrip', 'pinepdf', 'pinefit', 'pineguard', 'pinenews', 'pinenotes', 'pineterm', 'pineshark', 'pinecontacts', 'pinecall', 'pinestyle', 'pinedocs', 'pineclock', 'pineweather', 'pineagent', or 'pinepoint' (or via the app grid)."

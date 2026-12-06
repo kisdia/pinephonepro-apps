@@ -289,7 +289,7 @@ if [ -d "$REPO_DIR/shardline" ]; then
 fi
 
 update-desktop-database "$APP_DIR" 2>/dev/null || true
-gtk-update-icon-cache -f "${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor" 2>/dev/null || true
+gtk-update-icon-cache -f -t "${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor" 2>/dev/null || rm -f "${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/icon-theme.cache"
 
 if command -v gio >/dev/null 2>&1; then
   gio mime x-scheme-handler/http org.pinephone.PineBrowse.desktop || true

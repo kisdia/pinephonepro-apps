@@ -234,7 +234,7 @@ class IconOverrideManager:
             icons_root = self.user_apps_dir.parent / "icons" / "hicolor"
             if icons_root.is_dir():
                 subprocess.run(
-                    ["gtk-update-icon-cache", "-f", str(icons_root)],
+                    ["gtk-update-icon-cache", "-f", "-t", str(icons_root)],
                     capture_output=True,
                     timeout=3.0,
                     check=False,

@@ -20,7 +20,7 @@ _SCHEME_REGISTERED = False
 
 
 def _build_globe_html() -> str:
-    return """<!doctype html>
+    return r"""<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -109,6 +109,7 @@ def _build_globe_html() -> str:
   let world = null;
   let nightTex = null;
   let nightReady = false;
+  let globeReady = false;
   let shaderRef = null;
   let state = {
     cities: [],
@@ -148,6 +149,7 @@ def _build_globe_html() -> str:
     mat._pineDayNightApplied = true;
 
     const nightImg = new Image();
+    nightImg.crossOrigin = 'anonymous';
     nightImg.onload = function() {
       if (mat.map && typeof mat.map.clone === 'function') {
         nightTex = mat.map.clone();
@@ -167,14 +169,6 @@ def _build_globe_html() -> str:
       const v = vecForGeo(state.sunLat, state.sunLng);
       const len = Math.hypot(v.x, v.y, v.z) || 1;
       shader.uniforms.uSunDir = { value: { x: v.x / len, y: v.y / len, z: v.z / len, set(a,b,c){this.x=a;this.y=b;this.z=c;} } };
-      if (mat.color && typeof mat.color.clone === 'function') {
-        // Reuse Vector3 class via world.getCoords/vec helper if available, else patch cleanly below
-      }
-      // Replace uSunDir with a proper THREE Vector3 if exposed via globeMaterial emissive/position
-      try {
-        const vecCls = (mat.map && mat.map.center && mat.map.center.constructor) ? null : null;
-        void vecCls;
-      } catch (e) {}
 
       shader.vertexShader = shader.vertexShader
         .replace(
@@ -194,7 +188,6 @@ def _build_globe_html() -> str:
         .replace(
           '#include <dithering_fragment>',
           `
-          #ifdef GL_ES
           float pineNdotL = dot(normalize(vPineObjNormal), normalize(uSunDir));
           float pineDayMix = smoothstep(-0.12, 0.14, pineNdotL);
           float pineTwilight = smoothstep(-0.22, -0.02, pineNdotL) * (1.0 - smoothstep(-0.02, 0.16, pineNdotL));
@@ -205,7 +198,6 @@ def _build_globe_html() -> str:
           vec3 pineBlended = mix(pineNightCol, pineDayCol, pineDayMix);
           pineBlended += vec3(0.45, 0.20, 0.06) * pineTwilight * 0.55;
           gl_FragColor.rgb = pineBlended;
-          #endif
           #include <dithering_fragment>
           `
         );
@@ -307,11 +299,15 @@ def _build_globe_html() -> str:
           return el;
         })
         .onGlobeReady(function() {
+          globeReady = true;
           installDayNightShader();
           applyCitiesToGlobe();
           const home = state.cities.find(c => c.is_home) || state.cities[0];
           if (home) {
             world.pointOfView({ lat: home.lat, lng: home.lng, altitude: 2.05 }, 0);
+          }
+          if (state.paused) {
+            requestAnimationFrame(() => window.pineClockSetPaused(true));
           }
         });
 
@@ -358,7 +354,7 @@ def _build_globe_html() -> str:
 
   window.pineClockSetPaused = function(paused) {
     state.paused = !!paused;
-    if (!world) return;
+    if (!world || !globeReady) return;
     const controls = typeof world.controls === 'function' ? world.controls() : null;
     if (paused) {
       if (controls) controls.autoRotate = false;
@@ -402,7 +398,19 @@ def _ensure_scheme_registered() -> None:
             req.finish_error(GLib.Error.new_literal(Gio.io_error_quark(), f"Not found: {path_part}", 1))
             return
         stream = Gio.MemoryInputStream.new_from_bytes(GLib.Bytes.new(data))
-        req.finish(stream, len(data), mime)
+        try:
+            gi.require_version("Soup", "3.0")
+            from gi.repository import Soup
+
+            resp = WebKit.URISchemeResponse.new(stream, len(data))
+            resp.set_status(200, "OK")
+            resp.set_content_type(mime)
+            hdrs = Soup.MessageHeaders.new(Soup.MessageHeadersType.RESPONSE)
+            hdrs.append("Access-Control-Allow-Origin", "*")
+            resp.set_http_headers(hdrs)
+            req.finish_with_response(resp)
+        except Exception:
+            req.finish(stream, len(data), mime)
 
     ctx.register_uri_scheme("pineclock", handle_uri)
     sec = ctx.get_security_manager()

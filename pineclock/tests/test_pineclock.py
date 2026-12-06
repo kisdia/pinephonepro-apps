@@ -16,6 +16,7 @@ import numpy as np
 import site
 
 from pineclock.audio import ALARM_TONES, synthesize_tone_chunk, write_wav_bytes
+from pineclock.globe_view import _build_globe_html
 from pineclock.solar import day_phase, solar_elevation_deg, subsolar_point
 from pineclock.storage import AlarmItem, CityItem, ClockState, TaskItem, default_state, load_state, save_state
 
@@ -106,6 +107,22 @@ class PineClockCoreTests(unittest.TestCase):
         self.assertLess(rms_vals[1], rms_vals[2])
         self.assertLess(centroids[0], centroids[2], "Expected higher harmonic brightness/intensity at end of gentle wake ramp")
 
+    def test_globe_html_inline_js_parses_cleanly(self) -> None:
+        html = _build_globe_html()
+        marker = '<script src="pineclock://app/globe.gl.min.js"></script>'
+        self.assertIn(marker, html)
+        after = html.split(marker, 1)[1]
+        js_code = after.split("<script>", 1)[1].split("</script>", 1)[0]
+        if shutil.which("node"):
+            with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as tf:
+                tf.write(js_code)
+                jsp = tf.name
+            try:
+                proc = subprocess.run(["node", "--check", jsp], capture_output=True, text=True, timeout=10.0)
+                self.assertEqual(proc.returncode, 0, f"node --check failed:\n{proc.stderr}")
+            finally:
+                os.unlink(jsp)
+
 
 @unittest.skipUnless(shutil.which("phoc"), "phoc required for Wayland GTK4 UI integration test")
 class PineClockHeadlessUITests(unittest.TestCase):
@@ -136,29 +153,69 @@ class TestApp(PineClockApp):
     def do_activate(self):
         super().do_activate()
         win = self.get_active_window()
-        step = {"n": 0}
+        win.globe.webview.get_settings().set_enable_write_console_messages_to_stdout(True)
+        step = {"n": 0, "globe_polls": 0}
 
         def tick():
             n = step["n"]
-            step["n"] += 1
             if n == 0:
                 min_w = win.measure(Gtk.Orientation.HORIZONTAL, -1)[0]
                 assert min_w <= 360, f"World tab width > 360px: {min_w}"
-                win.scrub_scale.set_value(4.5)
-                win.view_stack.set_visible_child_name("alarms")
+                step["globe_done"] = False
+                step["globe_err"] = None
+                js_probe = '''
+                (function() {
+                  const badge = document.getElementById('hudBadge');
+                  const c = document.querySelector('#globeViz canvas');
+                  return JSON.stringify({
+                    typeofGlobe: typeof Globe,
+                    badge: badge ? badge.textContent : '',
+                    hasCanvas: !!c,
+                    canvasW: c ? c.width : 0,
+                    canvasH: c ? c.height : 0
+                  });
+                })()
+                '''
+                def on_js(v, res):
+                    import json as _json
+                    try:
+                        info = _json.loads(v.evaluate_javascript_finish(res).to_string())
+                        if info.get("hasCanvas") and info.get("canvasW", 0) > 100 and "3D Day/Night Globe" in info.get("badge", ""):
+                            step["globe_done"] = True
+                        elif step["globe_polls"] >= 20:
+                            step["globe_err"] = f"3D Globe did not become ready: {info}"
+                    except Exception as exc:
+                        if step["globe_polls"] >= 20:
+                            step["globe_err"] = f"JS probe error: {exc}"
+                win.globe.webview.evaluate_javascript(js_probe, -1, None, None, None, on_js)
+                step["n"] = 1
                 return True
             if n == 1:
+                if step.get("globe_err"):
+                    raise AssertionError(step["globe_err"])
+                if not step.get("globe_done"):
+                    step["globe_polls"] += 1
+                    if step["globe_polls"] >= 25:
+                        raise AssertionError("Timed out waiting for 3D Day/Night Globe ready state")
+                    step["n"] = 0
+                    return True
+                win.scrub_scale.set_value(4.5)
+                win.view_stack.set_visible_child_name("alarms")
+                step["n"] = 2
+                return True
+            step["n"] += 1
+            if n == 2:
                 min_w = win.measure(Gtk.Orientation.HORIZONTAL, -1)[0]
                 assert min_w <= 360, f"Alarms tab width > 360px: {min_w}"
                 win.open_alarm_dialog(None)
                 return True
-            if n == 2:
+            if n == 3:
                 dlg = win.get_visible_dialog()
                 if dlg is not None:
                     dlg.close()
                 win.view_stack.set_visible_child_name("tasks")
                 return True
-            if n == 3:
+            if n == 4:
                 win.task_quick_entry.set_text("Verify PineClock offline")
                 win._quick_add_task()
                 assert len(win.state.tasks) == 1
@@ -166,7 +223,7 @@ class TestApp(PineClockApp):
                 assert win.state.tasks[0].done
                 win.view_stack.set_visible_child_name("stopwatch")
                 return True
-            if n == 4:
+            if n == 5:
                 win._toggle_stopwatch()
                 time.sleep(0.05)
                 win._record_lap()
@@ -175,7 +232,7 @@ class TestApp(PineClockApp):
                 assert len(win._sw_laps) == 0
                 win.view_stack.set_visible_child_name("timer")
                 return True
-            if n == 5:
+            if n == 6:
                 win._set_timer_duration(90)
                 win._toggle_timer()
                 assert win._tm_running
@@ -224,6 +281,8 @@ sys.exit(TestApp().run([]))
             self.assertEqual(proc.returncode, 0, f"PineClock UI test failed:\n{combined}")
             self.assertIn("PINECLOCK_UI_OK", combined)
             self.assertNotIn("Failed to set text", combined)
+            self.assertNotIn("CONSOLE JS ERROR", combined)
+            self.assertNotIn("SyntaxError", combined)
             self.assertNotIn("UI_TIMEOUT", combined)
 
 

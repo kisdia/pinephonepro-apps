@@ -8,5 +8,6 @@ venv/
 .DS_Store
 *.log
 target/
+.cargo-target/
 *.so
 giomodule.cache

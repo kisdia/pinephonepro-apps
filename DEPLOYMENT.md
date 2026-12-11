@@ -1,214 +1,160 @@
-# Deploying `pinephonepro-apps` on a New PinePhone Pro
+# Simple Step-by-Step Deployment Guide (Brand-New PinePhone Pro)
 
-Step-by-step instructions to provision a fresh **Pine64 PinePhone Pro** running **Mobian (Debian 13 Trixie / `aarch64`) + Phosh (Wayland)** with the full custom app suite, hardware permissions, performance tuning, wallpapers, and optional suspend/battery kernel patches.
+This guide walks you through setting up **all 28 PinePhone Pro apps** and recommended phone optimizations on a **brand-new Mobian (Debian 13 Trixie / Phosh)** installation.
 
----
-
-## 1. Fresh Phone Preparation
-
-1. Flash or boot **Mobian Trixie (`aarch64` / Phosh)** on eMMC or microSD and complete initial onboarding.
-2. Connect to Wi-Fi and update the base OS:
-   ```bash
-   sudo apt update && sudo apt full-upgrade -y
-   ```
-3. Verify system time synchronization (`timedatectl status`) — accurate UTC time is required for HTTPS certificates (Nextcloud, CalDAV, IMAP/SMTP, WhatsApp Web).
-4. Optional: enable SSH if deploying from a computer:
-   ```bash
-   sudo systemctl enable --now ssh
-   ```
+No prior Linux experience is required — just follow the steps in order.
 
 ---
 
-## 2. Remove Competing Stock Apps & Apply System Tuning
+## Before You Start
 
-Remove heavy/conflicting stock apps (including Firefox ESR, replaced by `PineBrowse`) while keeping shared libraries installed:
+Make sure you have:
+
+1. A **PinePhone Pro** freshly booted into **Mobian** (Phosh).
+2. **Wi-Fi connected** (swipe down from the top bar -> tap Wi-Fi -> connect to your network).
+3. **Your phone plugged into a charger** (the full installation takes about **45–60 minutes** on a fresh PinePhone Pro, mostly upgrading Mobian packages and compiling the 11 native Rust apps).
+4. **Your Mobian PIN / password** handy (on a fresh Mobian install, the default password is usually `1234` unless you changed it during setup).
+
+> **Tip for beginners:** Whenever you type a password after a `sudo` command, **no dots or stars appear on the screen** — this is normal in Linux for security. Just type your password and press **Enter**.
+
+---
+
+## Step 1: Open the Terminal
+
+You can run these commands in either of two ways:
+
+- **On the phone screen:** Swipe up to open the app drawer and tap **Terminal** (or **Console**).
+- **From a computer (easier to copy & paste):**
+  1. On the phone, open **Settings -> Sharing** (or run `sudo systemctl enable --now ssh` in Terminal) and check your phone's Wi-Fi IP address.
+  2. From your computer's terminal, connect with `ssh mobian@<phone-ip-address>`.
+
+---
+
+## Step 2: Install `git`
+
+On a brand-new Mobian phone, `git` may not be installed yet. Run this command to update the software list and install `git`:
 
 ```bash
-sudo apt-mark manual gir1.2-shumate-1.0 libshumate-1.0-1 libshumate-common gstreamer1.0-gtk4
-sudo apt purge -y ppp-camera gnome-maps gnome-snapshot megapixels firefox-esr firefox-esr-mobile-config webext-ublock-origin-firefox || true
+sudo apt update && sudo apt install -y git
 ```
 
-Apply the recommended PinePhone Pro responsiveness, thermal, boot & 4 GB RAM protections (detailed further in [`SETUP_AND_TUNING.md`](SETUP_AND_TUNING.md)):
-
-```bash
-# A53/A72 schedutil CPU governor + 2000 us rate limit across reboots
-sudo tee /etc/tmpfiles.d/cpufreq-schedutil.conf > /dev/null <<'EOF'
-w /sys/devices/system/cpu/cpufreq/policy0/scaling_governor - - - - schedutil
-w /sys/devices/system/cpu/cpufreq/policy4/scaling_governor - - - - schedutil
-w /sys/devices/system/cpu/cpufreq/policy0/schedutil/rate_limit_us - - - - 2000
-w /sys/devices/system/cpu/cpufreq/policy4/schedutil/rate_limit_us - - - - 2000
-EOF
-sudo systemd-tmpfiles --create /etc/tmpfiles.d/cpufreq-schedutil.conf
-
-# Smooth power_allocator thermal policy + MGLRU 1000ms working-set protection
-sudo tee /etc/tmpfiles.d/pinephonepro-thermal-vm.conf > /dev/null <<'EOF'
-w /sys/class/thermal/thermal_zone0/policy - - - - power_allocator
-w /sys/class/thermal/thermal_zone1/policy - - - - power_allocator
-w /sys/class/thermal/thermal_zone2/policy - - - - power_allocator
-w /sys/kernel/mm/lru_gen/min_ttl_ms - - - - 1000
-EOF
-sudo systemd-tmpfiles --create /etc/tmpfiles.d/pinephonepro-thermal-vm.conf
-
-# Quiet kernel console (loglevel=3) + default entry (6.18-rockchip once installed)
-sudo tee /etc/u-boot-menu/conf.d/99-pinephonepro.conf > /dev/null <<'EOF'
-U_BOOT_DEFAULT="l0"
-U_BOOT_PARAMETERS="consoleblank=0 loglevel=3 ro quiet splash plymouth.ignore-serial-consoles vt.global_cursor_default=0 reboot=panic_warm"
-EOF
-sudo u-boot-update
-
-# Compressed ZRAM swap + eMMC dirty-page & quiet printk sysctls
-sudo apt install -y systemd-zram-generator earlyoom
-sudo tee /etc/systemd/zram-generator.conf > /dev/null <<'EOF'
-[zram0]
-zram-size = min(ram * 0.75, 4096)
-compression-algorithm = lzo-rle
-EOF
-sudo tee /etc/sysctl.d/99-pinephonepro-zram.conf > /dev/null <<'EOF'
-vm.page-cluster = 0
-vm.swappiness = 100
-vm.dirty_background_ratio = 5
-vm.dirty_ratio = 10
-vm.vfs_cache_pressure = 50
-kernel.printk = 3 4 1 3
-EOF
-sudo sysctl --system
-sudo systemctl daemon-reload
-sudo systemctl start systemd-zram-setup@zram0.service
-
-# Socket-activate Docker (if installed), stop wait-online & fwupd auto-start
-sudo systemctl disable --now NetworkManager-wait-online.service
-sudo systemctl disable --now fwupd-refresh.timer || true
-sudo systemctl stop fwupd.service fwupd-refresh.service 2>/dev/null || true
-sudo systemctl mask fwupd.service fwupd-refresh.service
-if systemctl list-unit-files docker.service >/dev/null 2>&1; then
-  sudo systemctl disable --now docker.service containerd.service
-  sudo systemctl enable --now docker.socket
-fi
-
-# EarlyOOM protection (protects Phosh, PipeWire, and cellular modem daemons)
-sudo tee /etc/default/earlyoom > /dev/null <<'EOF'
-EARLYOOM_ARGS="-m 5 -s 10 -r 60 --avoid '(^|/)(phosh|phoc|pipewire|wireplumber|dbus-daemon|systemd|ModemManager|eg25-manager|sshd)$'"
-EOF
-sudo systemctl enable --now earlyoom
-
-# Bounded journald disk usage
-sudo mkdir -p /etc/systemd/journald.conf.d
-sudo tee /etc/systemd/journald.conf.d/50-size.conf > /dev/null <<'EOF'
-[Journal]
-SystemMaxUse=100M
-RuntimeMaxUse=32M
-EOF
-sudo systemctl restart systemd-journald
-
-# Disable background gnome-software, Evolution alarm/calendar & unused desktop session daemons
-mkdir -p ~/.config/autostart
-cat > ~/.config/autostart/org.gnome.Software.desktop <<'EOF'
-[Desktop Entry]
-Type=Application
-Name=Software
-Hidden=true
-EOF
-cat > ~/.config/autostart/org.gnome.Evolution-alarm-notify.desktop <<'EOF'
-[Desktop Entry]
-Type=Application
-Name=Evolution Alarm Notify
-Hidden=true
-EOF
-for u in \
-  org.gnome.SettingsDaemon.Smartcard.service \
-  org.gnome.SettingsDaemon.PrintNotifications.service \
-  org.gnome.SettingsDaemon.Wacom.service \
-  org.gnome.SettingsDaemon.Sharing.service \
-  org.gnome.SettingsDaemon.Color.service \
-  gvfs-afc-volume-monitor.service \
-  gvfs-gphoto2-volume-monitor.service \
-  gvfs-goa-volume-monitor.service \
-  evolution-calendar-factory.service \
-  evolution-source-registry.service; do
-  systemctl --user stop "$u" 2>/dev/null || true
-  systemctl --user mask "$u"
-done
-```
+Enter your password when asked, then press **Enter**. Wait until the command finishes and returns you to the prompt (`mobian@mobian:~$`).
 
 ---
 
-## 3. Install Runtime Dependencies
+## Step 3: Download (Checkout) the Repository
 
-Install all required GTK4, Libadwaita, GStreamer, Libcamera, WebKitGTK 6.0, SourceView, VTE, WireGuard, Python, and `yt-dlp` packages:
-
-```bash
-sudo apt install -y \
-  git python3-pip \
-  python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-shumate-1.0 gir1.2-webkit-6.0 \
-  gir1.2-gtksource-5 gir1.2-vte-3.91 gir1.2-gst-plugins-base-1.0 gir1.2-geoclue-2.0 \
-  gstreamer1.0-tools gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-gtk4 \
-  libcamera-tools libcamera-ipa v4l-utils libzbar0 wireguard-tools nodejs \
-  python3-pil python3-numpy python3-opencv python3-requests python3-cairo \
-  python3-qrcode python3-icalendar python3-dateutil
-
-pip3 install --user --break-system-packages --upgrade "yt-dlp[default]"
-```
-
----
-
-## 4. Clone Repository & Run `./install.sh`
+Download the `pinephonepro-apps` folder into your home directory using `git clone`:
 
 ```bash
 git clone https://github.com/kisdia/pinephonepro-apps.git ~/pinephonepro-apps
-cd ~/pinephonepro-apps
-chmod +x install.sh
-./install.sh
 ```
 
-What `./install.sh` sets up automatically:
-1. Installs CLI wrappers in `/usr/local/bin/`:
-   - `pinecamera`, `pinenav`, `pinecloud`, `pinetalk`, `pinenet`, `pinetube`, `pineide`, `pinemail`, `pinecal`, `pinewhatsapp`, `pinebrowse`
-2. Registers `PineBrowse` (`org.pinephone.PineBrowse.desktop`) as the default web browser (`http`/`https`/`html`).
-2. Installs GeoClue2 exact-accuracy configs (`/etc/geoclue/conf.d/pinecamera.conf`, `pinenav.conf`) and Polkit GPS rules (`/etc/polkit-1/rules.d/50-pinenav-gps.rules`).
-3. Installs NetworkManager Polkit rules (`/etc/polkit-1/rules.d/51-pinenet-network.rules`) and Docker-compatible hotspot NAT forwarding (`/etc/NetworkManager/dispatcher.d/90-hotspot-docker-forward`).
-4. Installs `.desktop` entries into `~/.local/share/applications/` and scalable `.svg` icons into `~/.local/share/icons/hicolor/scalable/apps/`.
-5. Copies `wallpapers/*.jpg` into `~/Pictures/Wallpapers/`, applies `pinephone-cyber-night.jpg`, enables Phosh's Wi-Fi Hotspot & Mobile Data quick settings, and refreshes the desktop/icon caches.
+Move into the newly downloaded folder:
+
+```bash
+cd ~/pinephonepro-apps
+```
+
+*(If you want to make sure you are on the latest `main` branch, you can also run `git checkout main`.)*
 
 ---
 
-## 5. Optional Battery & Suspend Kernel Patches (`6.18-rockchip`)
+## Step 4: Run the All-in-One Deployment Script
 
-For deeper suspend power savings on RK3399 + RK818 hardware, see [`patches/README.md`](patches/README.md) (`dwc3_core.patch` and `rk818_battery.patch`). After installing a patched kernel `.deb`:
+Start the automated deployment script. **Do not put `sudo` in front of this command** — the script will ask for your password once at the beginning and handle everything else for you:
 
 ```bash
-sudo dpkg -i linux-image-6.18-rockchip_*.deb
-sudo u-boot-update
+chmod +x deploy.sh
+./deploy.sh
+```
+
+### What `./deploy.sh` does automatically (8 steps)
+
+1. **Updates Mobian** (`apt update` and `apt full-upgrade`).
+2. **Installs all required packages** — GTK4, Libadwaita, WebKitGTK 6.0, GStreamer, camera/libcamera tools, QR decoder (`libzbar`), WireGuard, Node.js, Tesseract OCR, `tshark` (for PineShark), `sshpass` (for PineTerm), `espeak-ng`, Python libraries, and C/GTK4 development libraries.
+3. **Installs Python extras** (`yt-dlp` for PineTube and `google-genai` for PineIDE/PineCall).
+4. **Installs the Rust compiler (`rustup`)** — automatically installs the latest stable Rust (`1.92+`, required to compile the GTK4 Rust apps).
+5. **Downloads offline voice speech (Piper TTS)** — downloads the offline voice engine and `en_US-ryan-medium` voice (~89 MB) used by PineFit, PineGuard, and PineCall.
+6. **Applies PinePhone Pro optimizations** — removes heavy duplicate stock apps (like Firefox ESR), sets up ZRAM swap, EarlyOOM freeze protection, smooth CPU/thermal scaling, bounded logs, and the Quectel EG25-G 4G modem stability fix.
+7. **Builds and installs all 28 apps** — compiles all 11 native Rust apps (using a shared build cache so it only builds shared libraries once), installs all 17 Python apps, installs icons/wallpapers/permissions, sets PineBrowse as default browser and PinePDF as default PDF viewer, and builds the Phosh **Screenshot** quick-setting tile.
+8. **Runs automatic verification** (`./verify_deploy.sh`) to confirm every dependency, binary, icon, and app installed cleanly.
+
+> **Optional flags** (advanced users only):
+> - `./deploy.sh --skip-purge` — keep stock apps (Firefox ESR, GNOME Maps, etc.)
+> - `./deploy.sh --skip-tuning` — install apps only without changing OS/ZRAM/modem settings
+> - `./deploy.sh --skip-piper` — skip the ~89 MB offline voice download (uses `espeak-ng` instead)
+> - `./deploy.sh --run-tests` — also run all Python and Rust unit tests after installing
+
+---
+
+## Step 5: Reboot Your Phone
+
+Once `./deploy.sh` prints **`Deployment Complete!`**, restart your PinePhone Pro so Phosh loads the new **Screenshot** quick-setting button, packet-capture permissions, and boot optimizations:
+
+```bash
 sudo reboot
 ```
 
-After reboot, verify `uname -r` reports the patched kernel and enable Phosh auto-suspend if desired:
+After the phone restarts, unlock your screen and swipe up — all **28 apps** will appear in your app grid!
+
+---
+
+## Step 6: Verify & Test (Optional)
+
+If you ever want to double-check your installation or run the full automated test suite:
 
 ```bash
-gsettings set sm.puri.phosh enable-suspend true
+cd ~/pinephonepro-apps
+
+# Quick check of all dependencies, binaries, icons, and Python imports
+./verify_deploy.sh
+
+# Run full Python + Rust unit tests AND live Wayland GUI launch checks
+./verify_deploy.sh --all
 ```
 
 ---
 
-## 6. First-Run Setup Per App
+## Step 7: Quick First-Run Guide for Key Apps
 
-| App | Command | First-Run Setup Notes |
+Most apps work immediately with zero setup. A few apps ask for your own account or key on first launch:
+
+| App | What it does | First-Run Setup |
 | --- | --- | --- |
-| **PineCamera** | `pinecamera` | Ready out of the box (`imx258` rear / `ov8858` front, QR scanner, hardware LED flash, GPS EXIF). |
-| **PineNav** | `pinenav` | Open menu -> **Offline Maps** to cache your home region over Wi-Fi; GPS uses ModemManager NMEA automatically. |
-| **Nextcloud & Talk** | `pinecloud`, `pinetalk` | Enter your Nextcloud base URL (e.g. `https://nextcloud.autodiscovery.co.uk`) and sign in; Talk uses isolated WebRTC storage. Both `/apps/...` and `/index.php/apps/...` servers are supported. |
-| **VPN & Hotspot** | `pinenet` | Import or paste a WireGuard `.conf` tunnel; toggle Mobile Data and Wi-Fi Hotspot (`2.4 GHz` or `5 GHz`) with QR sharing. |
-| **PineTube** | `pinetube` | Ready immediately; uses RK3399 `v4l2slh264dec`/`v4l2slvp9dec` hardware decoding. Update `yt-dlp` periodically with `pip3 install --user --break-system-packages -U "yt-dlp[default]"`. |
-| **PineIDE** | `pineide` | Open Settings (gear icon) and paste your Gemini API key (stored locally with `0600` permissions in `~/.config/pineide/config.json`). Hold the mic button for push-to-talk; optionally enter session-only `sudo` password in the lock menu. |
-| **PineMail** | `pinemail` | Pick a provider preset (Gmail/Fastmail/Outlook/iCloud/Proton Bridge/Custom IMAP+SMTP), enter credentials or App Password, tap **Test & Save Account**. |
-| **PineCal** | `pinecal` | Automatically pre-fills the Nextcloud URL from PineCloud if already configured; open menu -> **Nextcloud & Calendars** and enter your Nextcloud username + App Password (`/.well-known/caldav`). Local offline events work without an account. |
-| **PineWhatsApp** | `pinewhatsapp` | On first launch, scan the WhatsApp Web QR code with your primary phone (`WhatsApp -> Linked Devices -> Link a Device`) or tap **Link with phone number**. Tap the top-left Back arrow inside Mobile Fit mode to return from a chat to the chat list. |
-| **PineBrowse** | `pinebrowse` | Ready immediately as the default browser; capped at 5 simultaneous tabs (`1/5`–`5/5` drawer) with built-in ad/tracker blocking and mobile User-Agent by default. |
+| **PineBrowse** | Fast 5-tab mobile web browser (default) | Ready immediately |
+| **PineCamera** | 13 MP rear / front camera, QR scanner, LED flash | Ready immediately |
+| **PineNav** | OpenStreetMap GPS & offline maps | Open menu -> **Offline Maps** over Wi-Fi to save your area |
+| **PineTube** | Lightweight hardware-decoded YouTube | Ready immediately |
+| **PinePDF** | Fast native PDF viewer (default) | Ready immediately |
+| **PineNotes** | Instant single-page notepad with daily backups | Ready immediately |
+| **PineTerm** | Mobile terminal with arrow keys & SSH manager | Ready immediately |
+| **PineDoctor** | Battery, modem & system diagnostics | Tap the lock icon to enter `sudo` password for one-tap fixes |
+| **PineDocs** | Offline PinePhone Pro documentation & search | Ready immediately (100% offline) |
+| **PineClock** | 3D globe world clock, gentle alarms, timer | Ready immediately |
+| **PineWeather** | 3D weather globe, 72h forecast & space weather | Ready immediately |
+| **PineStyle** | Home-screen favorites, icons & wallpaper editor | Ready immediately |
+| **PineFit** | Offline workout coach with voice & music | Ready immediately |
+| **PineGuard** | Motion-detection security camera & timelapse | Ready immediately |
+| **PineNews** | Political bias & blindspot RSS news reader | Ready immediately |
+| **PineShark** | Mobile packet analyzer (`tshark`) | Ready immediately after reboot |
+| **PineContacts** | Contacts, encrypted Black Book & password vault | Ready immediately |
+| **PinePoint** | Real-world GPS X-COM resistance game | Needs live GPS fix outdoors |
+| **SHARDLINE** | Mobile sci-fi card battler & ship builder game | Ready immediately |
+| **PineTrip** | Mobile Trip.com travel app | Ready immediately |
+| **Nextcloud / Talk** | Nextcloud files & WebRTC video calls | Enter your Nextcloud server URL and sign in |
+| **VPN & Hotspot** | WireGuard VPN & Wi-Fi hotspot sharing | Import or paste a WireGuard `.conf` file |
+| **PineMail** | Fast IMAP/SMTP email client | Pick your email provider and enter login / App Password |
+| **PineCal** | Nextcloud CalDAV & local calendar | Works offline, or connect Nextcloud in menu |
+| **PineWhatsApp** | Mobile-fitted WhatsApp Web | Scan the QR code with your primary phone |
+| **PineIDE** | Mobile AI coding IDE (Gemini + voice + camera) | Open Settings (gear icon) and paste your Gemini API key |
+| **PineCall** | AI call screening & autonomous outbound calls | Import Gemini API key from PineIDE or enter in Settings |
 
 ---
 
-## 7. Updating an Installed Phone
+## How to Update Apps Later
 
-Pull updates from GitHub and re-run `./install.sh` (all `~/.config/*` credentials and `~/.local/share/*` offline databases remain intact):
+Whenever new updates are published, open Terminal and run:
 
 ```bash
 cd ~/pinephonepro-apps
@@ -216,11 +162,29 @@ git pull
 ./install.sh
 ```
 
+Your saved settings, accounts, offline maps, notes, and databases in `~/.config/` and `~/.local/share/` are never deleted during updates.
+
 ---
 
-## 8. Troubleshooting Checklist
+## Simple Troubleshooting
 
-- **App icons missing in Phosh grid:** run `update-desktop-database ~/.local/share/applications && gtk-update-icon-cache -f ~/.local/share/icons/hicolor`.
-- **WebKitGTK black screen or crash in `pinecloud`/`pinetalk`/`pinewhatsapp`:** ensure launch goes through `/usr/local/bin/*` or set `WEBKIT_DISABLE_DMABUF_RENDERER=1`.
-- **Camera busy (`libcamera` / `PipeWire` error):** only one camera consumer (`pinecamera`, `pinetalk` video call, or `pineide` camera modal) can hold the active sensor at a time; close other camera apps before capturing.
-- **No internet behind Wi-Fi Hotspot when Docker is installed:** verify `/etc/NetworkManager/dispatcher.d/90-hotspot-docker-forward` has mode `0755` owned by `root:root`.
+- **Command says `Permission denied` when running `./deploy.sh`:**
+  Run `chmod +x deploy.sh install.sh verify_deploy.sh` and try `./deploy.sh` again.
+- **Screen went to sleep during installation:**
+  Keep the phone plugged in. If SSH disconnected partway through, just run `./deploy.sh` again — it safely skips what is already installed and resumes where it left off.
+- **App icons do not show up right away:**
+  Run:
+  ```bash
+  update-desktop-database ~/.local/share/applications
+  gtk-update-icon-cache -f ~/.local/share/icons/hicolor
+  ```
+  Or reboot (`sudo reboot`).
+- **Screenshot button missing from top swipe-down menu:**
+  Reboot once (`sudo reboot`) so Phosh picks up the new user plugin folder.
+- **Need to keep YouTube working in PineTube after YouTube changes:**
+  Update `yt-dlp`:
+  ```bash
+  pip3 install --user --break-system-packages -U "yt-dlp[default]"
+  ```
+- **Want deeper battery/suspend kernel patches (advanced):**
+  See [`patches/README.md`](patches/README.md) and [`SETUP_AND_TUNING.md`](SETUP_AND_TUNING.md).

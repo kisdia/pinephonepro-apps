@@ -42,6 +42,7 @@ class PineTubeWindow(Adw.ApplicationWindow):
 
     def __init__(self, app: Adw.Application, db: Optional[PineTubeDB] = None, initial_url: Optional[str] = None) -> None:
         super().__init__(application=app, title=APP_NAME)
+        self._cleaned_up = False
         self.db = db if db is not None else PineTubeDB()
 
         self.set_default_size(360, 680)
@@ -1143,11 +1144,13 @@ class PineTubeWindow(Adw.ApplicationWindow):
     # Cleanup
     # ------------------------------------------------------------------
     def cleanup(self) -> None:
-        if self._cleaned_up:
+        if getattr(self, "_cleaned_up", False):
             return
         self._cleaned_up = True
-        self._save_current_progress()
-        self._uninhibit_screensaver()
+        if hasattr(self, "db") and hasattr(self, "_current_item"):
+            self._save_current_progress()
+        if hasattr(self, "_ss_cookie"):
+            self._uninhibit_screensaver()
         for attr in ("_hud_hide_timer_id", "_pos_timer_id", "_seek_debounce_id", "_seek_guard_id"):
             tid = getattr(self, attr, None)
             if tid is not None:
@@ -1156,9 +1159,11 @@ class PineTubeWindow(Adw.ApplicationWindow):
                 except Exception:
                     pass
                 setattr(self, attr, None)
-        self.video_picture.set_paintable(None)
+        if hasattr(self, "video_picture"):
+            self.video_picture.set_paintable(None)
         self._active_paintable = None
-        self.player.stop()
+        if hasattr(self, "player"):
+            self.player.stop()
 
     def _on_close_request(self, *_args) -> bool:
         self.cleanup()

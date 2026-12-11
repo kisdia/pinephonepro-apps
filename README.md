@@ -197,27 +197,29 @@ Mobile-first GTK4 + Libadwaita 3D Weather Globe, 72-Hour Forecast, Storm Alerts 
 - **Kernel & Driver Optimization Review**: [`docs/KERNEL_DRIVER_REVIEW.md`](docs/KERNEL_DRIVER_REVIEW.md) — hardware-grounded review of CPU/GPU DVFS, THP/MGLRU, VM writeback, flash MMC I/O, IMU sensor IRQs, `brcmfmac`/TCP BBR, and kernel patch refinements integrated into PineDoctor.
 - **EG25-G 4G Modem Recovery & Persistence**: [`patches/MODEM_FIX.md`](patches/MODEM_FIX.md) — documents `fix-eg25-modem.sh` (USB autosuspend/persist udev rules, `eg25-manager` restart drop-in, and MMS APN configuration).
 
-## Dependencies (Debian / Mobian / Armbian)
+## Quick Deployment (Brand-New PinePhone Pro)
+
+Follow the beginner-friendly step-by-step guide in [`DEPLOYMENT.md`](DEPLOYMENT.md), or run the all-in-one deployment script on a fresh Mobian (Debian 13 Trixie / Phosh) installation:
 
 ```bash
-sudo apt install \
-  python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-shumate-1.0 gir1.2-webkit-6.0 \
-  gir1.2-gtksource-5 gir1.2-vte-3.91 gir1.2-gst-plugins-base-1.0 gir1.2-geoclue-2.0 \
-  gstreamer1.0-tools gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-gtk4 \
-  libcamera-tools libcamera-ipa v4l-utils libzbar0 wireguard-tools nodejs \
-  python3-pil python3-numpy python3-opencv python3-requests python3-cairo python3-qrcode \
-  python3-icalendar python3-dateutil tesseract-ocr tesseract-ocr-eng
-pip3 install --user --upgrade "yt-dlp[default]" google-genai
+sudo apt update && sudo apt install -y git
+git clone https://github.com/kisdia/pinephonepro-apps.git ~/pinephonepro-apps
+cd ~/pinephonepro-apps
+chmod +x deploy.sh
+./deploy.sh
 ```
 
-## Installation
+`./deploy.sh` automatically installs all APT runtime/build dependencies (including `libzbar0t64`, GTK4/Libadwaita/WebKitGTK/Poppler/GStreamer/VTE dev libs, `tshark`, `sshpass`, `tesseract-ocr`, `wireguard-tools`, `nodejs`), `yt-dlp` and `google-genai`, latest stable Rust via `rustup` (`>= 1.92`), optional offline Piper TTS, system & EG25-G modem tuning, builds all 11 native Rust apps + 17 Python apps + Phosh Screenshot Quick Setting, and verifies the deployment with `./verify_deploy.sh`.
+
+To update an already-deployed phone later:
 
 ```bash
-chmod +x install.sh
+cd ~/pinephonepro-apps
+git pull
 ./install.sh
 ```
 
-Then launch `PineCamera`, `PineNav`, `Nextcloud`, `Nextcloud Talk`, `VPN & Hotspot`, `PineTube`, `PineIDE`, `PineMail`, `PineCal`, `PineWhatsApp`, `PineBrowse`, `PineDoctor`, `Trip.com`, `PineFit`, `PineGuard`, `PineNews`, `PineNotes`, `PineTerm`, `PineShark`, `PineContacts`, `PineCall`, `PineStyle`, `PineDocs`, `PineClock`, `PineWeather`, `SHARDLINE`, or `PinePoint` from Phosh or via CLI (`pinecamera`, `pinenav`, `pinecloud`, `pinetalk`, `pinenet`, `pinetube`, `pineide`, `pinemail`, `pinecal`, `pinewhatsapp`, `pinebrowse`, `pinedoctor`, `pinetrip`, `pinefit`, `pineguard`, `pinenews`, `pinenotes`, `pineterm`, `pineshark`, `pinecontacts`, `pinecall`, `pinestyle`, `pinedocs`, `pineclock`, `pineweather`, `shardline`, `pinepoint`). See [`DEPLOYMENT.md`](DEPLOYMENT.md) for a full new-phone walkthrough.
+Then launch `PineCamera`, `PineNav`, `Nextcloud`, `Nextcloud Talk`, `VPN & Hotspot`, `PineTube`, `PineIDE`, `PineMail`, `PineCal`, `PineWhatsApp`, `PineBrowse`, `PineDoctor`, `Trip.com`, `PineFit`, `PineGuard`, `PineNews`, `PineNotes`, `PineTerm`, `PineShark`, `PineContacts`, `PineCall`, `PineStyle`, `PineDocs`, `PineClock`, `PineWeather`, `SHARDLINE`, or `PinePoint` from Phosh or via CLI (`pinecamera`, `pinenav`, `pinecloud`, `pinetalk`, `pinenet`, `pinetube`, `pineide`, `pinemail`, `pinecal`, `pinewhatsapp`, `pinebrowse`, `pinedoctor`, `pinetrip`, `pinefit`, `pineguard`, `pinenews`, `pinenotes`, `pineterm`, `pineshark`, `pinecontacts`, `pinecall`, `pinestyle`, `pinedocs`, `pineclock`, `pineweather`, `shardline`, `pinepoint`). See [`DEPLOYMENT.md`](DEPLOYMENT.md) for the full beginner walkthrough.
 
 ---
 

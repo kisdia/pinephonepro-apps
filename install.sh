@@ -3,297 +3,223 @@ set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+# Ensure rustup's cargo is on PATH even in non-login shells
+if [ -d "$HOME/.cargo/bin" ]; then
+  export PATH="$HOME/.cargo/bin:$PATH"
+fi
+
+# Share one Cargo target directory across all Rust apps so gtk4/libadwaita/serde
+# compile once instead of 10 separate times (saves ~45 min and prevents 4 GB RAM OOM).
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$REPO_DIR/.cargo-target}"
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-3}"
+
+SKIP_RUST=0
+for arg in "$@"; do
+  case "$arg" in
+    --skip-rust) SKIP_RUST=1 ;;
+    -h|--help)
+      echo "Usage: ./install.sh [--skip-rust]"
+      echo "Installs all Python apps, Rust apps, Phosh Screenshot quick setting,"
+      echo "desktop icons, wallpapers, GeoClue2/Polkit rules, and systemd user units."
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: $arg" >&2
+      exit 2
+      ;;
+  esac
+done
+
 echo "Installing PinePhone Pro Apps from: $REPO_DIR"
 
-# 1. Install CLI wrappers into /usr/local/bin (pointing at repo packages)
-sudo install -d /usr/local/bin /etc/geoclue/conf.d
+# 1. Install Python CLI wrappers into BOTH /usr/local/bin and ~/.local/bin
+sudo install -d /usr/local/bin /etc/geoclue/conf.d /etc/polkit-1/rules.d /etc/NetworkManager/dispatcher.d
+mkdir -p "$HOME/.local/bin"
 
-sudo tee /usr/local/bin/pinecamera > /dev/null << EOF
-#!/bin/sh
-export PYTHONPATH="$REPO_DIR\${PYTHONPATH:+:\$PYTHONPATH}"
-exec /usr/bin/python3 -m pinecamera.main "\$@"
-EOF
-sudo chmod 0755 /usr/local/bin/pinecamera
+install_py_wrapper() {
+  local cmd="$1"
+  local module="$2"
+  local extra_args="${3:-}"
 
-sudo tee /usr/local/bin/pinenav > /dev/null << EOF
-#!/usr/bin/env bash
-export PYTHONPATH="$REPO_DIR\${PYTHONPATH:+:\$PYTHONPATH}"
-exec python3 -m pinenav "\$@"
-EOF
-sudo chmod 0755 /usr/local/bin/pinenav
+  local content
+  if [ -n "$extra_args" ]; then
+    content="#!/usr/bin/env bash
+export PYTHONPATH=\"$REPO_DIR\${PYTHONPATH:+:\$PYTHONPATH}\"
+exec /usr/bin/python3 -m $module $extra_args \"\$@\""
+  else
+    content="#!/usr/bin/env bash
+export PYTHONPATH=\"$REPO_DIR\${PYTHONPATH:+:\$PYTHONPATH}\"
+exec /usr/bin/python3 -m $module \"\$@\""
+  fi
 
-sudo tee /usr/local/bin/pinecloud > /dev/null << EOF
-#!/usr/bin/env bash
-export PYTHONPATH="$REPO_DIR\${PYTHONPATH:+:\$PYTHONPATH}"
-exec /usr/bin/python3 -m pinecloud.main nextcloud "\$@"
-EOF
-sudo chmod 0755 /usr/local/bin/pinecloud
+  printf '%s\n' "$content" | sudo tee "/usr/local/bin/$cmd" > /dev/null
+  sudo chmod 0755 "/usr/local/bin/$cmd"
+  printf '%s\n' "$content" > "$HOME/.local/bin/$cmd"
+  chmod 0755 "$HOME/.local/bin/$cmd"
+}
 
-sudo tee /usr/local/bin/pinetalk > /dev/null << EOF
-#!/usr/bin/env bash
-export PYTHONPATH="$REPO_DIR\${PYTHONPATH:+:\$PYTHONPATH}"
-exec /usr/bin/python3 -m pinecloud.main talk "\$@"
-EOF
-sudo chmod 0755 /usr/local/bin/pinetalk
+install_py_wrapper pinecamera   pinecamera.main
+install_py_wrapper pinenav      pinenav
+install_py_wrapper pinecloud    pinecloud.main nextcloud
+install_py_wrapper pinetalk     pinecloud.main talk
+install_py_wrapper pinenet      pinenet.main
+install_py_wrapper pinetube     pinetube.main
+install_py_wrapper pineide      pineide.main
+install_py_wrapper pinemail     pinemail.main
+install_py_wrapper pinecal      pinecal.main
+install_py_wrapper pinewhatsapp pinewhatsapp.main
+install_py_wrapper pinedoctor   pinedoctor.main
+install_py_wrapper pinetrip     pinetrip.main
+install_py_wrapper pinecall     pinecall.main
+install_py_wrapper pinestyle    pinestyle.main
+install_py_wrapper pinedocs     pinedocs.main
+install_py_wrapper pineclock    pineclock.main
+install_py_wrapper pineweather  pineweather.main
 
-sudo tee /usr/local/bin/pinenet > /dev/null << EOF
-#!/usr/bin/env bash
-export PYTHONPATH="$REPO_DIR\${PYTHONPATH:+:\$PYTHONPATH}"
-exec /usr/bin/python3 -m pinenet.main "\$@"
-EOF
-sudo chmod 0755 /usr/local/bin/pinenet
+# 2. Build & install all native Rust apps into /usr/local/bin and ~/.local/bin
+RUST_APPS=(
+  pinebrowse
+  pinepdf
+  pinefit
+  pineguard
+  pinenews
+  pinenotes
+  pineterm
+  pineshark
+  pinepoint
+  pinecontacts
+  shardline
+)
 
-sudo tee /usr/local/bin/pinetube > /dev/null << EOF
-#!/usr/bin/env bash
-export PYTHONPATH="$REPO_DIR\${PYTHONPATH:+:\$PYTHONPATH}"
-exec /usr/bin/python3 -m pinetube.main "\$@"
-EOF
-sudo chmod 0755 /usr/local/bin/pinetube
-
-sudo tee /usr/local/bin/pineide > /dev/null << EOF
-#!/usr/bin/env bash
-export PYTHONPATH="$REPO_DIR\${PYTHONPATH:+:\$PYTHONPATH}"
-exec /usr/bin/python3 -m pineide.main "\$@"
-EOF
-sudo chmod 0755 /usr/local/bin/pineide
-
-sudo tee /usr/local/bin/pinemail > /dev/null << EOF
-#!/usr/bin/env bash
-export PYTHONPATH="$REPO_DIR\${PYTHONPATH:+:\$PYTHONPATH}"
-exec /usr/bin/python3 -m pinemail.main "\$@"
-EOF
-sudo chmod 0755 /usr/local/bin/pinemail
-
-sudo tee /usr/local/bin/pinecal > /dev/null << EOF
-#!/usr/bin/env bash
-export PYTHONPATH="$REPO_DIR\${PYTHONPATH:+:\$PYTHONPATH}"
-exec /usr/bin/python3 -m pinecal.main "\$@"
-EOF
-sudo chmod 0755 /usr/local/bin/pinecal
-
-sudo tee /usr/local/bin/pinewhatsapp > /dev/null << EOF
-#!/usr/bin/env bash
-export PYTHONPATH="$REPO_DIR\${PYTHONPATH:+:\$PYTHONPATH}"
-exec /usr/bin/python3 -m pinewhatsapp.main "\$@"
-EOF
-sudo chmod 0755 /usr/local/bin/pinewhatsapp
-
-sudo tee /usr/local/bin/pinedocs > /dev/null << EOF
-#!/usr/bin/env bash
-export PYTHONPATH="$REPO_DIR\${PYTHONPATH:+:\$PYTHONPATH}"
-exec /usr/bin/python3 -m pinedocs.main "\$@"
-EOF
-sudo chmod 0755 /usr/local/bin/pinedocs
-
-sudo tee /usr/local/bin/pineclock > /dev/null << EOF
-#!/usr/bin/env bash
-export PYTHONPATH="$REPO_DIR\${PYTHONPATH:+:\$PYTHONPATH}"
-exec /usr/bin/python3 -m pineclock.main "\$@"
-EOF
-sudo chmod 0755 /usr/local/bin/pineclock
-
-sudo tee /usr/local/bin/pineweather > /dev/null << EOF
-#!/usr/bin/env bash
-export PYTHONPATH="$REPO_DIR\${PYTHONPATH:+:\$PYTHONPATH}"
-exec /usr/bin/python3 -m pineweather.main "\$@"
-EOF
-sudo chmod 0755 /usr/local/bin/pineweather
-
-sudo tee /usr/local/bin/pineagent > /dev/null << EOF
-#!/usr/bin/env bash
-export PYTHONPATH="$REPO_DIR\${PYTHONPATH:+:\$PYTHONPATH}"
-exec /usr/bin/python3 -m pineagent.main "\$@"
-EOF
-sudo chmod 0755 /usr/local/bin/pineagent
-
-if [ -f "$REPO_DIR/pinebrowse/Cargo.toml" ] && command -v cargo >/dev/null 2>&1; then
-  (cd "$REPO_DIR/pinebrowse" && cargo build --release)
-  sudo install -m 0755 "$REPO_DIR/pinebrowse/target/release/pinebrowse" /usr/local/bin/pinebrowse
-  mkdir -p "$HOME/.local/bin"
-  install -m 0755 "$REPO_DIR/pinebrowse/target/release/pinebrowse" "$HOME/.local/bin/pinebrowse"
+if [ "$SKIP_RUST" -eq 0 ]; then
+  if command -v cargo >/dev/null 2>&1; then
+    echo "Building ${#RUST_APPS[@]} native Rust apps (CARGO_TARGET_DIR=$CARGO_TARGET_DIR, jobs=$CARGO_BUILD_JOBS)..."
+    for app in "${RUST_APPS[@]}"; do
+      if [ -f "$REPO_DIR/$app/Cargo.toml" ]; then
+        echo "  -> Building $app..."
+        (cd "$REPO_DIR/$app" && cargo build --release)
+        bin_path="$CARGO_TARGET_DIR/release/$app"
+        if [ ! -f "$bin_path" ]; then
+          bin_path="$REPO_DIR/$app/target/release/$app"
+        fi
+        sudo install -m 0755 "$bin_path" "/usr/local/bin/$app"
+        install -m 0755 "$bin_path" "$HOME/.local/bin/$app"
+      fi
+    done
+  else
+    echo "Warning: 'cargo' not found on PATH; skipping native Rust app builds." >&2
+    echo "         Run './deploy.sh' to install Rust via rustup and build all Rust apps." >&2
+  fi
 fi
 
-if [ -f "$REPO_DIR/pinepdf/Cargo.toml" ] && command -v cargo >/dev/null 2>&1; then
-  (cd "$REPO_DIR/pinepdf" && cargo build --release)
-  sudo install -m 0755 "$REPO_DIR/pinepdf/target/release/pinepdf" /usr/local/bin/pinepdf
-  mkdir -p "$HOME/.local/bin"
-  install -m 0755 "$REPO_DIR/pinepdf/target/release/pinepdf" "$HOME/.local/bin/pinepdf"
-fi
-
-if [ -f "$REPO_DIR/pinefit/Cargo.toml" ] && command -v cargo >/dev/null 2>&1; then
-  (cd "$REPO_DIR/pinefit" && cargo build --release)
-  sudo install -m 0755 "$REPO_DIR/pinefit/target/release/pinefit" /usr/local/bin/pinefit
-  mkdir -p "$HOME/.local/bin"
-  install -m 0755 "$REPO_DIR/pinefit/target/release/pinefit" "$HOME/.local/bin/pinefit"
-fi
-
-if [ -f "$REPO_DIR/pineguard/Cargo.toml" ] && command -v cargo >/dev/null 2>&1; then
-  (cd "$REPO_DIR/pineguard" && cargo build --release)
-  sudo install -m 0755 "$REPO_DIR/pineguard/target/release/pineguard" /usr/local/bin/pineguard
-  mkdir -p "$HOME/.local/bin"
-  install -m 0755 "$REPO_DIR/pineguard/target/release/pineguard" "$HOME/.local/bin/pineguard"
-fi
-
-if [ -f "$REPO_DIR/pinenews/Cargo.toml" ] && command -v cargo >/dev/null 2>&1; then
-  (cd "$REPO_DIR/pinenews" && cargo build --release)
-  sudo install -m 0755 "$REPO_DIR/pinenews/target/release/pinenews" /usr/local/bin/pinenews
-  mkdir -p "$HOME/.local/bin"
-  install -m 0755 "$REPO_DIR/pinenews/target/release/pinenews" "$HOME/.local/bin/pinenews"
-fi
-
-if [ -f "$REPO_DIR/pinenotes/Cargo.toml" ] && command -v cargo >/dev/null 2>&1; then
-  (cd "$REPO_DIR/pinenotes" && cargo build --release)
-  sudo install -m 0755 "$REPO_DIR/pinenotes/target/release/pinenotes" /usr/local/bin/pinenotes
-  mkdir -p "$HOME/.local/bin"
-  install -m 0755 "$REPO_DIR/pinenotes/target/release/pinenotes" "$HOME/.local/bin/pinenotes"
-fi
-
-if [ -f "$REPO_DIR/pineterm/Cargo.toml" ] && command -v cargo >/dev/null 2>&1; then
-  (cd "$REPO_DIR/pineterm" && cargo build --release)
-  sudo install -m 0755 "$REPO_DIR/pineterm/target/release/pineterm" /usr/local/bin/pineterm
-  mkdir -p "$HOME/.local/bin"
-  install -m 0755 "$REPO_DIR/pineterm/target/release/pineterm" "$HOME/.local/bin/pineterm"
-fi
-
-if [ -f "$REPO_DIR/pineshark/Cargo.toml" ] && command -v cargo >/dev/null 2>&1; then
-  (cd "$REPO_DIR/pineshark" && cargo build --release)
-  sudo install -m 0755 "$REPO_DIR/pineshark/target/release/pineshark" /usr/local/bin/pineshark
-  mkdir -p "$HOME/.local/bin"
-  install -m 0755 "$REPO_DIR/pineshark/target/release/pineshark" "$HOME/.local/bin/pineshark"
-fi
-
-if [ -f "$REPO_DIR/pinepoint/Cargo.toml" ] && command -v cargo >/dev/null 2>&1; then
-  (cd "$REPO_DIR/pinepoint" && cargo build --release)
-  sudo install -m 0755 "$REPO_DIR/pinepoint/target/release/pinepoint" /usr/local/bin/pinepoint
-  mkdir -p "$HOME/.local/bin"
-  install -m 0755 "$REPO_DIR/pinepoint/target/release/pinepoint" "$HOME/.local/bin/pinepoint"
-fi
-
-if [ -f "$REPO_DIR/pinecontacts/Cargo.toml" ] && command -v cargo >/dev/null 2>&1; then
-  (cd "$REPO_DIR/pinecontacts" && cargo build --release)
-  sudo install -m 0755 "$REPO_DIR/pinecontacts/target/release/pinecontacts" /usr/local/bin/pinecontacts
-  mkdir -p "$HOME/.local/bin"
-  install -m 0755 "$REPO_DIR/pinecontacts/target/release/pinecontacts" "$HOME/.local/bin/pinecontacts"
-fi
-
-sudo tee /usr/local/bin/pinedoctor > /dev/null << EOF
-#!/usr/bin/env bash
-export PYTHONPATH="$REPO_DIR\${PYTHONPATH:+:\$PYTHONPATH}"
-exec /usr/bin/python3 -m pinedoctor.main "\$@"
-EOF
-sudo chmod 0755 /usr/local/bin/pinedoctor
-
-sudo tee /usr/local/bin/pinetrip > /dev/null << EOF
-#!/usr/bin/env bash
-export PYTHONPATH="$REPO_DIR\${PYTHONPATH:+:\$PYTHONPATH}"
-exec /usr/bin/python3 -m pinetrip.main "\$@"
-EOF
-sudo chmod 0755 /usr/local/bin/pinetrip
-
-sudo tee /usr/local/bin/pinecall > /dev/null << EOF
-#!/usr/bin/env bash
-export PYTHONPATH="$REPO_DIR\${PYTHONPATH:+:\$PYTHONPATH}"
-exec /usr/bin/python3 -m pinecall.main "\$@"
-EOF
-sudo chmod 0755 /usr/local/bin/pinecall
-
-sudo tee /usr/local/bin/pinestyle > /dev/null << EOF
-#!/usr/bin/env bash
-export PYTHONPATH="$REPO_DIR\${PYTHONPATH:+:\$PYTHONPATH}"
-exec /usr/bin/python3 -m pinestyle.main "\$@"
-EOF
-sudo chmod 0755 /usr/local/bin/pinestyle
-
-# 2. Install GeoClue2, Polkit & NetworkManager hotspot forwarding permissions
+# 3. Install GeoClue2, Polkit & NetworkManager hotspot forwarding permissions
 sudo install -m 0644 "$REPO_DIR/pinecamera/packaging/geoclue/pinecamera.conf" /etc/geoclue/conf.d/pinecamera.conf
 sudo install -m 0644 "$REPO_DIR/pinenav/packaging/geoclue/pinenav.conf" /etc/geoclue/conf.d/pinenav.conf
 sudo install -m 0644 "$REPO_DIR/pinepoint/packaging/geoclue/pinepoint.conf" /etc/geoclue/conf.d/pinepoint.conf
 sudo install -m 0644 "$REPO_DIR/pinecontacts/packaging/geoclue/pinecontacts.conf" /etc/geoclue/conf.d/pinecontacts.conf
-sudo install -d /etc/polkit-1/rules.d /etc/NetworkManager/dispatcher.d
 sudo install -m 0644 "$REPO_DIR/pinenav/packaging/polkit/50-pinenav-gps.rules" /etc/polkit-1/rules.d/50-pinenav-gps.rules
 sudo install -m 0644 "$REPO_DIR/pinenet/packaging/polkit/51-pinenet-network.rules" /etc/polkit-1/rules.d/51-pinenet-network.rules
 sudo install -m 0755 -o root -g root "$REPO_DIR/pinenet/packaging/dispatcher/90-hotspot-docker-forward" /etc/NetworkManager/dispatcher.d/90-hotspot-docker-forward
-sudo systemctl restart geoclue.service || true
+sudo systemctl restart geoclue.service 2>/dev/null || true
 
-# 3. Install desktop entries, SVG icons, and wallpapers for current user
+# 4. Install desktop entries, SVG icons, systemd user units, and wallpapers
 APP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 ICON_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/scalable/apps"
 WALLPAPER_DIR="${XDG_PICTURES_DIR:-$HOME/Pictures}/Wallpapers"
 mkdir -p "$APP_DIR" "$ICON_DIR" "$WALLPAPER_DIR"
 
-install -m 0644 "$REPO_DIR/pinecamera/packaging/org.pinephone.PineCamera.desktop" "$APP_DIR/"
-install -m 0644 "$REPO_DIR/pinenav/packaging/org.pinephone.PineNav.desktop" "$APP_DIR/"
-install -m 0644 "$REPO_DIR/pinecloud/packaging/org.pinephone.PineCloud.desktop" "$APP_DIR/"
-install -m 0644 "$REPO_DIR/pinecloud/packaging/org.pinephone.PineTalk.desktop" "$APP_DIR/"
-install -m 0644 "$REPO_DIR/pinenet/packaging/org.pinephone.PineNet.desktop" "$APP_DIR/"
-install -m 0644 "$REPO_DIR/pinetube/packaging/org.pinephone.PineTube.desktop" "$APP_DIR/"
-install -m 0644 "$REPO_DIR/pineide/packaging/org.pinephone.PineIDE.desktop" "$APP_DIR/"
-install -m 0644 "$REPO_DIR/pinemail/packaging/org.pinephone.PineMail.desktop" "$APP_DIR/"
-install -m 0644 "$REPO_DIR/pinecal/packaging/org.pinephone.PineCal.desktop" "$APP_DIR/"
-install -m 0644 "$REPO_DIR/pinewhatsapp/packaging/org.pinephone.PineWhatsApp.desktop" "$APP_DIR/"
-install -m 0644 "$REPO_DIR/pinebrowse/packaging/org.pinephone.PineBrowse.desktop" "$APP_DIR/"
-install -m 0644 "$REPO_DIR/pinedoctor/packaging/org.pinephone.PineDoctor.desktop" "$APP_DIR/"
-install -m 0644 "$REPO_DIR/pinetrip/packaging/org.pinephone.PineTrip.desktop" "$APP_DIR/"
-install -m 0644 "$REPO_DIR/pinepdf/packaging/org.pinephone.PinePDF.desktop" "$APP_DIR/"
-install -m 0644 "$REPO_DIR/pinefit/packaging/org.pinephone.PineFit.desktop" "$APP_DIR/"
-install -m 0644 "$REPO_DIR/pineguard/packaging/org.pinephone.PineGuard.desktop" "$APP_DIR/"
-install -m 0644 "$REPO_DIR/pinenews/packaging/org.pinephone.PineNews.desktop" "$APP_DIR/"
-install -m 0644 "$REPO_DIR/pinenotes/packaging/org.pinephone.PineNotes.desktop" "$APP_DIR/"
-install -m 0644 "$REPO_DIR/pineterm/packaging/org.pinephone.PineTerm.desktop" "$APP_DIR/"
-install -m 0644 "$REPO_DIR/pineshark/packaging/org.pinephone.PineShark.desktop" "$APP_DIR/"
-install -m 0644 "$REPO_DIR/pinepoint/packaging/org.pinephone.PinePoint.desktop" "$APP_DIR/"
-install -m 0644 "$REPO_DIR/pinecontacts/packaging/org.pinephone.PineContacts.desktop" "$APP_DIR/"
-install -m 0644 "$REPO_DIR/pinecall/packaging/org.pinephone.PineCall.desktop" "$APP_DIR/"
-install -m 0644 "$REPO_DIR/pinestyle/packaging/org.pinephone.PineStyle.desktop" "$APP_DIR/"
-install -m 0644 "$REPO_DIR/pinedocs/packaging/org.pinephone.PineDocs.desktop" "$APP_DIR/"
-install -m 0644 "$REPO_DIR/pineclock/packaging/org.pinephone.PineClock.desktop" "$APP_DIR/"
-install -m 0644 "$REPO_DIR/pineweather/packaging/org.pinephone.PineWeather.desktop" "$APP_DIR/"
-install -m 0644 "$REPO_DIR/pineagent/packaging/org.pinephone.PineAgent.desktop" "$APP_DIR/"
-install -m 0644 "$REPO_DIR/pinecamera/packaging/org.pinephone.PineCamera.svg" "$ICON_DIR/"
-install -m 0644 "$REPO_DIR/pinenav/packaging/org.pinephone.PineNav.svg" "$ICON_DIR/"
-install -m 0644 "$REPO_DIR/pinecloud/packaging/org.pinephone.PineCloud.svg" "$ICON_DIR/"
-install -m 0644 "$REPO_DIR/pinecloud/packaging/org.pinephone.PineTalk.svg" "$ICON_DIR/"
-install -m 0644 "$REPO_DIR/pinenet/packaging/org.pinephone.PineNet.svg" "$ICON_DIR/"
-install -m 0644 "$REPO_DIR/pinetube/packaging/org.pinephone.PineTube.svg" "$ICON_DIR/"
-install -m 0644 "$REPO_DIR/pineide/packaging/org.pinephone.PineIDE.svg" "$ICON_DIR/"
-install -m 0644 "$REPO_DIR/pinemail/packaging/org.pinephone.PineMail.svg" "$ICON_DIR/"
-install -m 0644 "$REPO_DIR/pinecal/packaging/org.pinephone.PineCal.svg" "$ICON_DIR/"
-install -m 0644 "$REPO_DIR/pinewhatsapp/packaging/org.pinephone.PineWhatsApp.svg" "$ICON_DIR/"
-install -m 0644 "$REPO_DIR/pinebrowse/packaging/org.pinephone.PineBrowse.svg" "$ICON_DIR/"
-install -m 0644 "$REPO_DIR/pinedoctor/packaging/org.pinephone.PineDoctor.svg" "$ICON_DIR/"
-install -m 0644 "$REPO_DIR/pinetrip/packaging/org.pinephone.PineTrip.svg" "$ICON_DIR/"
-install -m 0644 "$REPO_DIR/pinepdf/packaging/org.pinephone.PinePDF.svg" "$ICON_DIR/"
-install -m 0644 "$REPO_DIR/pinefit/packaging/org.pinephone.PineFit.svg" "$ICON_DIR/"
-install -m 0644 "$REPO_DIR/pineguard/packaging/org.pinephone.PineGuard.svg" "$ICON_DIR/"
-install -m 0644 "$REPO_DIR/pinenews/packaging/org.pinephone.PineNews.svg" "$ICON_DIR/"
-install -m 0644 "$REPO_DIR/pinenotes/packaging/org.pinephone.PineNotes.svg" "$ICON_DIR/"
-install -m 0644 "$REPO_DIR/pineterm/packaging/org.pinephone.PineTerm.svg" "$ICON_DIR/"
-install -m 0644 "$REPO_DIR/pineshark/packaging/org.pinephone.PineShark.svg" "$ICON_DIR/"
-install -m 0644 "$REPO_DIR/pinepoint/packaging/org.pinephone.PinePoint.svg" "$ICON_DIR/"
-install -m 0644 "$REPO_DIR/pinecontacts/packaging/org.pinephone.PineContacts.svg" "$ICON_DIR/"
-install -m 0644 "$REPO_DIR/pinecall/packaging/org.pinephone.PineCall.svg" "$ICON_DIR/"
-install -m 0644 "$REPO_DIR/pinestyle/packaging/org.pinephone.PineStyle.svg" "$ICON_DIR/"
-install -m 0644 "$REPO_DIR/pinedocs/packaging/org.pinephone.PineDocs.svg" "$ICON_DIR/"
-install -m 0644 "$REPO_DIR/pineclock/packaging/org.pinephone.PineClock.svg" "$ICON_DIR/"
-install -m 0644 "$REPO_DIR/pineweather/packaging/org.pinephone.PineWeather.svg" "$ICON_DIR/"
-install -m 0644 "$REPO_DIR/pineagent/packaging/org.pinephone.PineAgent.svg" "$ICON_DIR/"
+DESKTOP_FILES=(
+  pinecamera/packaging/org.pinephone.PineCamera.desktop
+  pinenav/packaging/org.pinephone.PineNav.desktop
+  pinecloud/packaging/org.pinephone.PineCloud.desktop
+  pinecloud/packaging/org.pinephone.PineTalk.desktop
+  pinenet/packaging/org.pinephone.PineNet.desktop
+  pinetube/packaging/org.pinephone.PineTube.desktop
+  pineide/packaging/org.pinephone.PineIDE.desktop
+  pinemail/packaging/org.pinephone.PineMail.desktop
+  pinecal/packaging/org.pinephone.PineCal.desktop
+  pinewhatsapp/packaging/org.pinephone.PineWhatsApp.desktop
+  pinebrowse/packaging/org.pinephone.PineBrowse.desktop
+  pinedoctor/packaging/org.pinephone.PineDoctor.desktop
+  pinetrip/packaging/org.pinephone.PineTrip.desktop
+  pinepdf/packaging/org.pinephone.PinePDF.desktop
+  pinefit/packaging/org.pinephone.PineFit.desktop
+  pineguard/packaging/org.pinephone.PineGuard.desktop
+  pinenews/packaging/org.pinephone.PineNews.desktop
+  pinenotes/packaging/org.pinephone.PineNotes.desktop
+  pineterm/packaging/org.pinephone.PineTerm.desktop
+  pineshark/packaging/org.pinephone.PineShark.desktop
+  pinepoint/packaging/org.pinephone.PinePoint.desktop
+  pinecontacts/packaging/org.pinephone.PineContacts.desktop
+  pinecall/packaging/org.pinephone.PineCall.desktop
+  pinestyle/packaging/org.pinephone.PineStyle.desktop
+  pinedocs/packaging/org.pinephone.PineDocs.desktop
+  pineclock/packaging/org.pinephone.PineClock.desktop
+  pineweather/packaging/org.pinephone.PineWeather.desktop
+  shardline/packaging/org.pinephone.Shardline.desktop
+)
+
+ICON_FILES=(
+  pinecamera/packaging/org.pinephone.PineCamera.svg
+  pinenav/packaging/org.pinephone.PineNav.svg
+  pinecloud/packaging/org.pinephone.PineCloud.svg
+  pinecloud/packaging/org.pinephone.PineTalk.svg
+  pinenet/packaging/org.pinephone.PineNet.svg
+  pinetube/packaging/org.pinephone.PineTube.svg
+  pineide/packaging/org.pinephone.PineIDE.svg
+  pinemail/packaging/org.pinephone.PineMail.svg
+  pinecal/packaging/org.pinephone.PineCal.svg
+  pinewhatsapp/packaging/org.pinephone.PineWhatsApp.svg
+  pinebrowse/packaging/org.pinephone.PineBrowse.svg
+  pinedoctor/packaging/org.pinephone.PineDoctor.svg
+  pinetrip/packaging/org.pinephone.PineTrip.svg
+  pinepdf/packaging/org.pinephone.PinePDF.svg
+  pinefit/packaging/org.pinephone.PineFit.svg
+  pineguard/packaging/org.pinephone.PineGuard.svg
+  pinenews/packaging/org.pinephone.PineNews.svg
+  pinenotes/packaging/org.pinephone.PineNotes.svg
+  pineterm/packaging/org.pinephone.PineTerm.svg
+  pineshark/packaging/org.pinephone.PineShark.svg
+  pinepoint/packaging/org.pinephone.PinePoint.svg
+  pinecontacts/packaging/org.pinephone.PineContacts.svg
+  pinecall/packaging/org.pinephone.PineCall.svg
+  pinestyle/packaging/org.pinephone.PineStyle.svg
+  pinedocs/packaging/org.pinephone.PineDocs.svg
+  pineclock/packaging/org.pinephone.PineClock.svg
+  pineweather/packaging/org.pinephone.PineWeather.svg
+  shardline/packaging/org.pinephone.Shardline.svg
+)
+
+for df in "${DESKTOP_FILES[@]}"; do
+  base="$(basename "$df")"
+  # Adapt any /home/mobian/.local/bin path to the current user's $HOME
+  sed "s|/home/mobian/.local/bin/|$HOME/.local/bin/|g" "$REPO_DIR/$df" > "$APP_DIR/$base"
+  chmod 0644 "$APP_DIR/$base"
+done
+
+for ic in "${ICON_FILES[@]}"; do
+  install -m 0644 "$REPO_DIR/$ic" "$ICON_DIR/"
+done
+
 SYSTEMD_USER_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 mkdir -p "$SYSTEMD_USER_DIR"
-install -m 0644 "$REPO_DIR/pinecall/packaging/pinecall-daemon.service" "$SYSTEMD_USER_DIR/"
-install -m 0644 "$REPO_DIR/pineagent/packaging/pineagent-daemon.service" "$SYSTEMD_USER_DIR/"
+sed "s|/home/mobian/.local/bin/|$HOME/.local/bin/|g" \
+  "$REPO_DIR/pinecall/packaging/pinecall-daemon.service" > "$SYSTEMD_USER_DIR/pinecall-daemon.service"
+chmod 0644 "$SYSTEMD_USER_DIR/pinecall-daemon.service"
 systemctl --user daemon-reload 2>/dev/null || true
+
 install -m 0644 "$REPO_DIR/wallpapers/"*.jpg "$WALLPAPER_DIR/"
 
 if command -v gsettings >/dev/null 2>&1; then
-  gsettings set org.gnome.desktop.background picture-uri "file://$WALLPAPER_DIR/pinephone-space.jpg" || true
-  gsettings set org.gnome.desktop.background picture-uri-dark "file://$WALLPAPER_DIR/pinephone-space.jpg" || true
-  gsettings set org.gnome.desktop.background picture-options "zoom" || true
-  gsettings set org.gnome.desktop.screensaver picture-uri "file://$WALLPAPER_DIR/pinephone-space.jpg" || true
-  gsettings set org.gnome.desktop.screensaver picture-options "zoom" || true
-  gsettings set sm.puri.phosh.plugins quick-settings "['wifi-hotspot-quick-setting', 'mobile-data-quick-setting', 'screenshot-quick-setting']" || true
+  gsettings set org.gnome.desktop.background picture-uri "file://$WALLPAPER_DIR/pinephone-space.jpg" 2>/dev/null || true
+  gsettings set org.gnome.desktop.background picture-uri-dark "file://$WALLPAPER_DIR/pinephone-space.jpg" 2>/dev/null || true
+  gsettings set org.gnome.desktop.background picture-options "zoom" 2>/dev/null || true
+  gsettings set org.gnome.desktop.screensaver picture-uri "file://$WALLPAPER_DIR/pinephone-space.jpg" 2>/dev/null || true
+  gsettings set org.gnome.desktop.screensaver picture-options "zoom" 2>/dev/null || true
+  gsettings set sm.puri.phosh.plugins quick-settings "['wifi-hotspot-quick-setting', 'mobile-data-quick-setting', 'screenshot-quick-setting']" 2>/dev/null || true
 fi
 
-# 4. Optional: build userspace Phosh Screenshot Quick Setting plugin & configure systemd user drop-in
+# 5. Build userspace Phosh Screenshot Quick Setting plugin & configure systemd user drop-in
 if command -v gcc >/dev/null 2>&1 && [ -d "$REPO_DIR/phosh-screenshot-qs" ]; then
   if make -C "$REPO_DIR/phosh-screenshot-qs"; then
     SYSTEMD_DROPIN_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/mobi.phosh.Shell.service.d"
@@ -306,82 +232,16 @@ EOF
   fi
 fi
 
-# 5. Optional: install SHARDLINE desktop entry and release binary (if Rust cargo is available)
-if [ -d "$REPO_DIR/shardline" ]; then
-  install -m 0644 "$REPO_DIR/shardline/packaging/org.pinephone.Shardline.desktop" "$APP_DIR/"
-  install -m 0644 "$REPO_DIR/shardline/packaging/org.pinephone.Shardline.svg" "$ICON_DIR/"
-  if command -v cargo >/dev/null 2>&1; then
-    mkdir -p "$HOME/.local/bin"
-    (cd "$REPO_DIR/shardline" && cargo build --release && cp target/release/shardline "$HOME/.local/bin/shardline") || true
-  fi
-fi
-
+# 6. Refresh desktop/icon caches and set default handlers
 update-desktop-database "$APP_DIR" 2>/dev/null || true
 gtk-update-icon-cache -f -t "${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor" 2>/dev/null || rm -f "${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/icon-theme.cache"
 
 if command -v gio >/dev/null 2>&1; then
-  gio mime x-scheme-handler/http org.pinephone.PineBrowse.desktop || true
-  gio mime x-scheme-handler/https org.pinephone.PineBrowse.desktop || true
-  gio mime text/html org.pinephone.PineBrowse.desktop || true
-  gio mime application/pdf org.pinephone.PinePDF.desktop || true
+  gio mime x-scheme-handler/http org.pinephone.PineBrowse.desktop 2>/dev/null || true
+  gio mime x-scheme-handler/https org.pinephone.PineBrowse.desktop 2>/dev/null || true
+  gio mime text/html org.pinephone.PineBrowse.desktop 2>/dev/null || true
+  gio mime application/pdf org.pinephone.PinePDF.desktop 2>/dev/null || true
 fi
 
-# 6. Ensure user-local ~/.local/bin wrappers exist (matches desktop Exec paths)
-mkdir -p "$HOME/.local/bin"
-cat > "$HOME/.local/bin/pinedoctor" << EOF
-#!/usr/bin/env bash
-export PYTHONPATH="$REPO_DIR\${PYTHONPATH:+:\$PYTHONPATH}"
-exec /usr/bin/python3 -m pinedoctor.main "\$@"
-EOF
-chmod 0755 "$HOME/.local/bin/pinedoctor"
-
-cat > "$HOME/.local/bin/pinetrip" << EOF
-#!/usr/bin/env bash
-export PYTHONPATH="$REPO_DIR\${PYTHONPATH:+:\$PYTHONPATH}"
-exec /usr/bin/python3 -m pinetrip.main "\$@"
-EOF
-chmod 0755 "$HOME/.local/bin/pinetrip"
-
-cat > "$HOME/.local/bin/pinecall" << EOF
-#!/usr/bin/env bash
-export PYTHONPATH="$REPO_DIR\${PYTHONPATH:+:\$PYTHONPATH}"
-exec /usr/bin/python3 -m pinecall.main "\$@"
-EOF
-chmod 0755 "$HOME/.local/bin/pinecall"
-
-cat > "$HOME/.local/bin/pinestyle" << EOF
-#!/usr/bin/env bash
-export PYTHONPATH="$REPO_DIR\${PYTHONPATH:+:\$PYTHONPATH}"
-exec /usr/bin/python3 -m pinestyle.main "\$@"
-EOF
-chmod 0755 "$HOME/.local/bin/pinestyle"
-
-cat > "$HOME/.local/bin/pinedocs" << EOF
-#!/usr/bin/env bash
-export PYTHONPATH="$REPO_DIR\${PYTHONPATH:+:\$PYTHONPATH}"
-exec /usr/bin/python3 -m pinedocs.main "\$@"
-EOF
-chmod 0755 "$HOME/.local/bin/pinedocs"
-
-cat > "$HOME/.local/bin/pineclock" << EOF
-#!/usr/bin/env bash
-export PYTHONPATH="$REPO_DIR\${PYTHONPATH:+:\$PYTHONPATH}"
-exec /usr/bin/python3 -m pineclock.main "\$@"
-EOF
-chmod 0755 "$HOME/.local/bin/pineclock"
-
-cat > "$HOME/.local/bin/pineweather" << EOF
-#!/usr/bin/env bash
-export PYTHONPATH="$REPO_DIR\${PYTHONPATH:+:\$PYTHONPATH}"
-exec /usr/bin/python3 -m pineweather.main "\$@"
-EOF
-chmod 0755 "$HOME/.local/bin/pineweather"
-
-cat > "$HOME/.local/bin/pineagent" << EOF
-#!/usr/bin/env bash
-export PYTHONPATH="$REPO_DIR\${PYTHONPATH:+:\$PYTHONPATH}"
-exec /usr/bin/python3 -m pineagent.main "\$@"
-EOF
-chmod 0755 "$HOME/.local/bin/pineagent"
-
-echo "Done! Launch with 'pinecamera', 'pinenav', 'pinecloud', 'pinetalk', 'pinenet', 'pinetube', 'pineide', 'pinemail', 'pinecal', 'pinewhatsapp', 'pinebrowse', 'pinedoctor', 'pinetrip', 'pinepdf', 'pinefit', 'pineguard', 'pinenews', 'pinenotes', 'pineterm', 'pineshark', 'pinecontacts', 'pinecall', 'pinestyle', 'pinedocs', 'pineclock', 'pineweather', 'pineagent', or 'pinepoint' (or via the app grid)."
+echo "Done! All 28 PinePhone Pro apps and system integrations installed."
+echo "Launch from the Phosh app grid or terminal (e.g. 'pinecamera', 'pinenav', 'pinebrowse', 'pinedoctor', etc.)."

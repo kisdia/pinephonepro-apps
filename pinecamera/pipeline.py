@@ -216,6 +216,29 @@ class CameraPipeline:
         """Keep the live viewfinder on the fast, stable 1280x720 PipeWire stream."""
         return "1280x720"
 
+    @staticmethod
+    def _is_qcom_softisp_sensor(camera: Optional[CameraInfo]) -> bool:
+        if not camera:
+            return False
+        s = (camera.sensor or "").lower()
+        return any(k in s for k in ("imx519", "imx376", "imx371")) or "cci_ac4a000" in (camera.node_name or "")
+
+    @classmethod
+    def _src_caps_for(
+        cls,
+        camera: CameraInfo,
+        w: int,
+        h: int,
+        fps: Optional[int] = None,
+    ) -> str:
+        """Build PipeWire/libcamera caps; allow SoftISP 8-16px border trim (e.g. imx519 1272x720)."""
+        fps_part = f",framerate={fps}/1" if fps is not None else ""
+        if cls._is_qcom_softisp_sensor(camera):
+            w_min = max(160, w - 16)
+            h_min = max(120, h - 8)
+            return f"video/x-raw,format=RGBA,width=[{w_min},{w}],height=[{h_min},{h}]{fps_part}"
+        return f"video/x-raw,width={w},height={h}{fps_part}"
+
     def start_preview(
         self,
         camera: CameraInfo,
@@ -247,10 +270,12 @@ class CameraPipeline:
             out_w, out_h = self._oriented_dimensions(camera, w, h)
             top, bottom, left, right = self._compute_crop_margins(out_w, out_h, self.zoom)
 
+            src_caps = self._src_caps_for(camera, w, h)
+            rate_caps = self._src_caps_for(camera, w, h, fps=fps)
             pipe_desc = (
                 f'pipewiresrc target-object="{camera.node_name}" do-timestamp=true name=src ! '
-                f'video/x-raw,width={w},height={h} ! '
-                f'videorate drop-only=true ! video/x-raw,width={w},height={h},framerate={fps}/1 ! '
+                f'{src_caps} ! '
+                f'videorate drop-only=true ! {rate_caps} ! '
                 f'videobalance name=bal brightness={self.brightness:.3f} contrast={self.contrast:.3f} saturation={self.saturation:.3f} hue={self.hue:.3f} ! '
                 f'videoflip name=flip method={flip_method} ! '
                 f'videocrop name=crop top={top} bottom={bottom} left={left} right={right} ! '
@@ -951,6 +976,135 @@ sys.exit(0 if saved > 0 else 2)
                         frames.append(rgb)
         return frames
 
+    def _capture_libcamera_rgba_frames(
+        self,
+        cam_path: str,
+        width: int,
+        height: int,
+        min_warmup: int = 3,
+        max_warmup: int = 10,
+        keep: int = 1,
+        first_frame_timeout: float = 4.5,
+        total_timeout: float = 12.0,
+    ) -> list[np.ndarray]:
+        """Capture native full-resolution RGBA frames via isolated libcamerasrc subprocess (SoftISP)."""
+        w_min = max(160, width - 16)
+        h_min = max(120, height - 8)
+        helper = """
+import json, sys, time, gi
+gi.require_version("Gst", "1.0")
+gi.require_version("GstVideo", "1.0")
+from gi.repository import Gst, GstVideo
+Gst.init(None)
+out_dir, cam_path = sys.argv[1], sys.argv[2]
+w_min, w_max, h_min, h_max = int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5]), int(sys.argv[6])
+min_wu, max_wu, keep = int(sys.argv[7]), int(sys.argv[8]), int(sys.argv[9])
+first_to, total_to = float(sys.argv[10]), float(sys.argv[11])
+pipe = Gst.parse_launch(
+    f'libcamerasrc camera-name="{cam_path}" ! '
+    f'video/x-raw,format=RGBA,width=[{w_min},{w_max}],height=[{h_min},{h_max}] ! '
+    f'appsink name=s max-buffers=1 drop=true sync=false'
+)
+appsink = pipe.get_by_name("s")
+pipe.set_state(Gst.State.PLAYING)
+t0 = time.monotonic()
+deadline = t0 + total_to
+got = 0
+saved = 0
+meta = {"width": w_max, "height": h_max, "stride": w_max * 4, "saved": 0}
+while saved < keep:
+    now = time.monotonic()
+    if got == 0 and (now - t0) >= first_to:
+        break
+    if now >= deadline:
+        break
+    smp = appsink.emit("try-pull-sample", 200 * Gst.MSECOND)
+    if smp is None:
+        continue
+    buf = smp.get_buffer()
+    ok, mi = buf.map(Gst.MapFlags.READ)
+    if not ok:
+        continue
+    try:
+        if got == 0:
+            vi = GstVideo.VideoInfo.new_from_caps(smp.get_caps())
+            if vi:
+                meta["width"] = int(vi.width)
+                meta["height"] = int(vi.height)
+                meta["stride"] = int(vi.stride[0]) if vi.stride else int(vi.width) * 4
+        got += 1
+        if got < min_wu and got < max_wu:
+            continue
+        with open(f"{out_dir}/f{saved}.rgba", "wb") as f:
+            f.write(mi.data)
+        saved += 1
+        meta["saved"] = saved
+    finally:
+        buf.unmap(mi)
+pipe.set_state(Gst.State.NULL)
+pipe.get_state(1 * Gst.SECOND)
+with open(f"{out_dir}/meta.json", "w") as f:
+    json.dump(meta, f)
+sys.exit(0 if saved > 0 else 2)
+"""
+        frames: list[np.ndarray] = []
+        with tempfile.TemporaryDirectory(prefix="pinecam_rgba_") as tmp_dir:
+            cmd = [
+                sys.executable,
+                "-c",
+                helper,
+                tmp_dir,
+                cam_path,
+                str(w_min),
+                str(width),
+                str(h_min),
+                str(height),
+                str(min_warmup),
+                str(max_warmup),
+                str(keep),
+                f"{first_frame_timeout:.2f}",
+                f"{total_timeout:.2f}",
+            ]
+            proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            deadline = time.monotonic() + total_timeout + 3.0
+            try:
+                while proc.poll() is None:
+                    if self._closing.is_set() or time.monotonic() > deadline:
+                        proc.terminate()
+                        try:
+                            proc.wait(timeout=1.5)
+                        except subprocess.TimeoutExpired:
+                            proc.kill()
+                            proc.wait(timeout=1.0)
+                        return []
+                    time.sleep(0.05)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=1.0)
+            if proc.returncode != 0:
+                return []
+            meta_path = os.path.join(tmp_dir, "meta.json")
+            if not os.path.exists(meta_path):
+                return []
+            with open(meta_path, "r", encoding="utf-8") as mf:
+                meta = json.load(mf)
+            rw = int(meta.get("width") or width)
+            rh = int(meta.get("height") or height)
+            stride = int(meta.get("stride") or (rw * 4))
+            saved_n = int(meta.get("saved") or 0)
+            for idx in range(saved_n):
+                fpath = os.path.join(tmp_dir, f"f{idx}.rgba")
+                if not os.path.exists(fpath):
+                    continue
+                raw = np.fromfile(fpath, dtype=np.uint8)
+                if raw.size < rh * stride:
+                    continue
+                rows = raw[: rh * stride].reshape((rh, stride))
+                rgba = rows[:, : rw * 4].reshape((rh, rw, 4))
+                frames.append(np.ascontiguousarray(rgba[:, :, :3]))
+        return frames
+
     def _capture_highres_frame(
         self,
         cam: CameraInfo,
@@ -960,6 +1114,11 @@ sys.exit(0 if saved > 0 else 2)
         best_frame: Optional[tuple[bytes, int, int, float]] = None
         use_libcamera_direct = (
             self.resolution in ("2104x1560", "4208x3120") and bool(cam.camera_path)
+        )
+        use_qcom_libcamera_rgba = (
+            self._is_qcom_softisp_sensor(cam)
+            and self.resolution in ("2320x1744", "2584x1940", "4648x3496")
+            and bool(cam.camera_path)
         )
         with self._lock:
             if self._closing.is_set():
@@ -984,7 +1143,35 @@ sys.exit(0 if saved > 0 else 2)
                     self.flash.strobe_on()
                     strobe_used = True
 
-                if use_libcamera_direct:
+                if use_qcom_libcamera_rgba:
+                    frames = self._capture_libcamera_rgba_frames(
+                        cam.camera_path,
+                        w,
+                        h,
+                        min_warmup=4,
+                        max_warmup=10,
+                        keep=1,
+                        first_frame_timeout=4.5,
+                        total_timeout=12.0,
+                    )
+                    _release_strobe()
+                    if frames:
+                        raw_rgb = frames[-1]
+                        del frames
+                        proc_rgb = self._apply_flip_crop_balance(
+                            raw_rgb,
+                            flip_method,
+                            self.zoom,
+                            0.0,
+                            self.contrast,
+                            self.saturation,
+                        )
+                        del raw_rgb
+                        oh, ow = proc_rgb.shape[:2]
+                        self.last_capture_note = f"{ow}×{oh} native"
+                        best_frame = (proc_rgb.tobytes(), ow, oh, time.monotonic())
+                        del proc_rgb
+                elif use_libcamera_direct:
                     raw_rgb: Optional[np.ndarray] = None
                     is_rear_imx258 = bool(
             cam
@@ -1101,11 +1288,7 @@ sys.exit(0 if saved > 0 else 2)
                     out_w, out_h = self._oriented_dimensions(cam, w, h)
                     top, bottom, left, right = self._compute_crop_margins(out_w, out_h, self.zoom)
 
-                    still_caps = (
-                        f"video/x-raw,format=RGBA,width={w},height={h}"
-                        if any(k in (cam.sensor or "").lower() for k in ("imx519", "imx376", "imx371"))
-                        else f"video/x-raw,width={w},height={h}"
-                    )
+                    still_caps = self._src_caps_for(cam, w, h)
                     still_pipe_desc = (
                         f'pipewiresrc target-object="{cam.node_name}" do-timestamp=true ! '
                         f'{still_caps} ! '
@@ -1471,9 +1654,10 @@ sys.exit(0 if saved > 0 else 2)
                     "avenc_aac bitrate=128000 ! aacparse ! queue ! mux. "
                 )
 
+            rec_src_caps = self._src_caps_for(cam, w, h)
             pipe_desc = (
                 f'pipewiresrc target-object="{cam.node_name}" do-timestamp=true name=src ! '
-                f'video/x-raw,width={w},height={h} ! '
+                f'{rec_src_caps} ! '
                 f'videoconvert ! '
                 f'videobalance name=bal brightness={self.brightness:.3f} contrast={self.contrast:.3f} saturation={self.saturation:.3f} hue={self.hue:.3f} ! '
                 f'videoflip name=flip method={flip_method} ! '

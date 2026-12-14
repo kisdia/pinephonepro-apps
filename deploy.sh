@@ -423,6 +423,14 @@ EOF
     sudo "$REPO_DIR/patches/fix-eg25-modem.sh" || warn "Modem fix script reported a non-fatal warning."
   elif [ "$IS_SDM845" -eq 1 ]; then
     info "Skipping EG25-G USB modem fix on Qualcomm SDM845 (integrated qcom-soc modem)."
+    # On OnePlus 6 kernel 6.12.117+, SLIMBUS_1_TX/2_TX fail Q6AFE enable (-22), causing PipeWire to drop HiFi/Speaker
+    if [ -x "$REPO_DIR/patches/fix-oneplus6-audio.sh" ] && command -v pactl >/dev/null 2>&1; then
+      if ! pactl list sinks short 2>/dev/null | grep -qi "Speaker"; then
+        info "Speaker sink missing in PipeWire; applying OnePlus 6 HiFi UCM audio fix..."
+        sudo "$REPO_DIR/patches/fix-oneplus6-audio.sh" || warn "OnePlus 6 audio fix reported a non-fatal warning."
+        systemctl --user restart pipewire pipewire-pulse wireplumber 2>/dev/null || true
+      fi
+    fi
   fi
 else
   info "Skipping system tuning (--skip-tuning)."

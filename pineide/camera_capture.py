@@ -165,9 +165,15 @@ class CameraCaptureDialog(Adw.Dialog):
         cam = self._cameras[self._cam_idx]
         self._status_lbl.set_text(cam["label"])
 
+        src_caps = (
+            "video/x-raw,format=RGBA,width=[1264,1280],height=[712,720]"
+            if any(k in cam.get("sensor", "") for k in ("imx519", "imx376", "imx371"))
+            or "cci_ac4a000" in cam.get("target", "")
+            else "video/x-raw,width=1280,height=720"
+        )
         pipe_str = (
             f'pipewiresrc target-object="{cam["target"]}" do-timestamp=true ! '
-            f'video/x-raw,width=1280,height=720 ! '
+            f'{src_caps} ! '
             f'videoconvert ! '
             f'videoflip method={cam["flip"]} ! '
             f'videoconvert ! '

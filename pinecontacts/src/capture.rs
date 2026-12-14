@@ -103,8 +103,13 @@ pub fn capture_camera_photo(out_path: &Path) -> Result<(), String> {
         return Err("No PipeWire camera detected".to_string());
     };
     let flip = if rotation == 90 { "rotate-180" } else { "none" };
+    let src_caps = if node.contains("cci_ac4a000") {
+        "video/x-raw,format=RGBA,width=[1264,1280],height=[712,720]"
+    } else {
+        "video/x-raw,width=1280,height=720"
+    };
     let pipe = format!(
-        "pipewiresrc target-object=\"{node}\" num-buffers=12 ! video/x-raw,width=1280,height=720 ! videoconvert ! videoflip method={flip} ! jpegenc quality=88 ! multifilesink location=\"{}\" max-files=1",
+        "pipewiresrc target-object=\"{node}\" num-buffers=12 ! {src_caps} ! videoconvert ! videoflip method={flip} ! jpegenc quality=88 ! multifilesink location=\"{}\" max-files=1",
         out_path.display()
     );
     let status = Command::new("/usr/bin/gst-launch-1.0")

@@ -454,6 +454,8 @@ class SystemDiagnostics:
             self._check_camera_gps_permissions(),
             self._check_heavy_processes(),
         ]
+        if self.is_sdm845:
+            items.append(self._check_oneplus6_speaker_audio())
         order = {"error": 0, "warn": 1, "info": 2, "ok": 3}
         items.sort(key=lambda x: (order.get(x.status, 9), x.category, x.title))
         return snap, items
@@ -1461,6 +1463,39 @@ class SystemDiagnostics:
             current_value=f"PipeWire cameras active; GeoClue OK (polkit {polkit_note})",
             recommended_value="PipeWire + GeoClue configured",
             summary="PipeWire camera sources and GeoClue configurations are in place.",
+        )
+
+    def _check_oneplus6_speaker_audio(self) -> DiagnosticItem:
+        rc, out, _ = self.runner(["pactl", "list", "sinks", "short"], 2.5)
+        has_speaker = rc == 0 and ("Speaker" in out or "HiFi__Speaker" in out)
+        fix_script = self.patches_dir / "fix-oneplus6-audio.sh"
+        if not has_speaker:
+            cmd = (
+                f"{fix_script} && "
+                "su - mobian -c 'XDG_RUNTIME_DIR=/run/user/1000 systemctl --user restart pipewire pipewire-pulse wireplumber'"
+            ) if fix_script.exists() else ""
+            return DiagnosticItem(
+                id="oneplus6_speaker_audio",
+                category="services",
+                title="OnePlus 6 Loudspeaker Profile Missing",
+                status="warn",
+                current_value="Speaker sink absent (stuck on Voice Call / Earpiece)",
+                recommended_value="HiFi profile active (Speaker + Headphones + Mic1)",
+                summary="PipeWire rejected HiFi due to kernel 6.12.117+ SLIMBUS_1_TX/2_TX Q6AFE error (-22).",
+                details="Applies patches/fix-oneplus6-audio.sh to keep Speaker, Headphones, and Bottom Mic active.",
+                fix_available=bool(cmd),
+                requires_root=True,
+                fix_label="Restore Speaker Profile",
+                fix_command=cmd,
+            )
+        return DiagnosticItem(
+            id="oneplus6_speaker_audio",
+            category="services",
+            title="OnePlus 6 Speaker & HiFi Audio",
+            status="ok",
+            current_value="HiFi Speaker sink active",
+            recommended_value="HiFi Speaker sink active",
+            summary="PipeWire HiFi loudspeaker, headphones, and bottom microphone sinks are active.",
         )
 
     def _check_heavy_processes(self) -> DiagnosticItem:

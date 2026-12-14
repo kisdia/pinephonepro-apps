@@ -486,7 +486,7 @@ fn build_watch_pipeline(cam: &CameraDevice) -> String {
             .to_string();
     }
     let src_caps = if cam.node_name.contains("cci_ac4a000") {
-        "video/x-raw,format=RGBA,width=1280,height=720"
+        "video/x-raw,format=RGBA,width=[1264,1280],height=[712,720]"
     } else {
         "video/x-raw,width=1280,height=720"
     };
@@ -535,7 +535,7 @@ fn build_record_pipeline(cam: &CameraDevice, out_path: &PathBuf, with_audio: boo
     }
 
     let src_caps = if cam.node_name.contains("cci_ac4a000") {
-        "video/x-raw,format=RGBA,width=1280,height=720"
+        "video/x-raw,format=RGBA,width=[1264,1280],height=[712,720]"
     } else {
         "video/x-raw,width=1280,height=720"
     };
@@ -814,9 +814,14 @@ fn controller_loop(
                      jpegenc quality=90 ! appsink name=jsink emit-signals=false sync=false"
                         .to_string()
                 } else {
+                    let tl_caps = if cam.node_name.contains("cci_ac4a000") {
+                        "video/x-raw,format=RGBA,width=[1264,1280],height=[712,720]"
+                    } else {
+                        "video/x-raw,width=1280,height=720"
+                    };
                     format!(
                         "pipewiresrc target-object=\"{}\" num-buffers=7 ! \
-                         video/x-raw,width=1280,height=720 ! videoflip method={} ! \
+                         {tl_caps} ! videoflip method={} ! \
                          videoconvert ! jpegenc quality=90 ! \
                          appsink name=jsink emit-signals=false sync=false",
                         cam.node_name, cam.flip_method

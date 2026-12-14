@@ -32,23 +32,24 @@ SHUTTER_SOUND_PATH = "/usr/share/sounds/freedesktop/stereo/camera-shutter.oga"
 
 REAR_RESOLUTIONS = ["1280x720", "1600x1200", "1920x1080", "2048x1536", "2104x1560", "4208x3120"]
 FRONT_RESOLUTIONS = ["1280x720", "1600x1200", "1920x1080", "2048x1536"]
-QCOM_HIGHRES_RESOLUTIONS = ["1280x720", "1600x1200", "1920x1080", "2048x1536", "2560x1440", "3200x2400", "3840x2160"]
-QCOM_MIDRES_RESOLUTIONS = ["1280x720", "1600x1200", "1920x1080", "2048x1536", "2560x1440", "2560x1600"]
+# OnePlus 6 (SDM845) hardware sensor modes (SoftISP trims 8 border px from raw Bayer width)
+IMX376_RESOLUTIONS = ["1280x720", "1600x1200", "1920x1080", "2048x1536", "2584x1940"]
+IMX371_RESOLUTIONS = ["1280x720", "1600x1200", "1920x1080", "2048x1536", "3200x2400", "3840x2160", "4648x3496"]
+IMX519_RESOLUTIONS = ["1280x720", "1600x1200", "1920x1080", "2320x1744", "3840x2160", "4648x3496"]
 
 
 def resolution_label(res: str) -> str:
     """Human-readable label for a capture resolution string."""
-    if res == "4208x3120":
-        return "4208×3120 (13MP Full)"
-    if res == "2104x1560":
-        return "2104×1560 (Native)"
-    if res == "3840x2160":
-        return "3840×2160 (4K)"
-    if res == "3200x2400":
-        return "3200×2400 (7.7MP)"
-    if res == "2560x1600":
-        return "2560×1600 (4MP)"
-    return res.replace("x", "×")
+    labels = {
+        "4648x3496": "4648×3496 (16MP Full)",
+        "4208x3120": "4208×3120 (13MP Full)",
+        "3840x2160": "3840×2160 (4K UHD)",
+        "3200x2400": "3200×2400 (7.7MP)",
+        "2584x1940": "2584×1940 (5MP Native)",
+        "2320x1744": "2320×1744 (4MP Native)",
+        "2104x1560": "2104×1560 (Native)",
+    }
+    return labels.get(res, res.replace("x", "×"))
 
 VALID_ORIENTATIONS = {"normal", "left-up", "right-up", "bottom-up"}
 
@@ -358,7 +359,7 @@ def _build_camera_info(
         facing = "front"
         label = "Front Camera"
         if "imx371" in sensor_low:
-            resolutions = list(QCOM_HIGHRES_RESOLUTIONS)
+            resolutions = list(IMX371_RESOLUTIONS)
         else:
             resolutions = list(FRONT_RESOLUTIONS)
         has_flash = False
@@ -367,9 +368,9 @@ def _build_camera_info(
         facing = "rear"
         label = "Rear Camera"
         if "imx519" in sensor_low:
-            resolutions = list(QCOM_HIGHRES_RESOLUTIONS)
+            resolutions = list(IMX519_RESOLUTIONS)
         elif "imx376" in sensor_low:
-            resolutions = list(QCOM_MIDRES_RESOLUTIONS)
+            resolutions = list(IMX376_RESOLUTIONS)
         else:
             resolutions = list(REAR_RESOLUTIONS)
         has_flash = os.path.exists(FLASH_BRIGHTNESS_PATH)

@@ -986,7 +986,11 @@ sys.exit(0 if saved > 0 else 2)
 
                 if use_libcamera_direct:
                     raw_rgb: Optional[np.ndarray] = None
-                    is_rear_imx258 = bool(cam and cam.facing == "rear")
+                    is_rear_imx258 = bool(
+            cam
+            and cam.facing == "rear"
+            and (not cam.sensor or "imx258" in cam.sensor.lower() or cam.sensor.lower() == "rear")
+        )
                     if self.resolution == "2104x1560":
                         frames = self._capture_libcamera_nv12_frames(
                             cam.camera_path,
@@ -1097,9 +1101,14 @@ sys.exit(0 if saved > 0 else 2)
                     out_w, out_h = self._oriented_dimensions(cam, w, h)
                     top, bottom, left, right = self._compute_crop_margins(out_w, out_h, self.zoom)
 
+                    still_caps = (
+                        f"video/x-raw,format=RGBA,width={w},height={h}"
+                        if any(k in (cam.sensor or "").lower() for k in ("imx519", "imx376", "imx371"))
+                        else f"video/x-raw,width={w},height={h}"
+                    )
                     still_pipe_desc = (
                         f'pipewiresrc target-object="{cam.node_name}" do-timestamp=true ! '
-                        f'video/x-raw,width={w},height={h} ! '
+                        f'{still_caps} ! '
                         f'videoconvert ! '
                         f'videobalance brightness=0.0 contrast={self.contrast:.3f} saturation={self.saturation:.3f} hue=0.0 ! '
                         f'videoflip method={flip_method} ! '
@@ -1203,7 +1212,11 @@ sys.exit(0 if saved > 0 else 2)
         rgb_bytes, w, h, _ = frame
         frame = None
         rgb_arr = np.frombuffer(rgb_bytes, dtype=np.uint8, count=w * h * 3).reshape((h, w, 3))
-        is_rear_imx258 = bool(cam and cam.facing == "rear")
+        is_rear_imx258 = bool(
+            cam
+            and cam.facing == "rear"
+            and (not cam.sensor or "imx258" in cam.sensor.lower() or cam.sensor.lower() == "rear")
+        )
         sensor_id = (cam.sensor or cam.facing) if cam else "rear"
         if self._last_frame_color_applied:
             proc_arr = rgb_arr
@@ -1321,13 +1334,16 @@ sys.exit(0 if saved > 0 else 2)
             return None
         preset_key = mode if (mode in FOCUS_MODE_PRESETS) else self.focus_mode
         preset = FOCUS_MODE_PRESETS.get(preset_key, FOCUS_MODE_PRESETS["auto"])
-        min_pos = max(self.focus.min_val, int(preset["min_pos"]))
-        max_pos = min(self.focus.max_val, int(preset["max_pos"]))
-        coarse_step = int(preset["coarse_step"])
-        fine_half = int(preset["fine_half"])
-        fine_step = int(preset["fine_step"])
-        micro_half = int(preset["micro_half"])
-        micro_step = int(preset["micro_step"])
+        # Scale presets proportionally for VCM lenses with a different range than dw9714 (0..1023),
+        # such as OnePlus 6's lc898217xc (0..2047).
+        span_scale = max(1.0, float(self.focus.max_val - self.focus.min_val) / 1023.0)
+        min_pos = max(self.focus.min_val, int(round(int(preset["min_pos"]) * span_scale)))
+        max_pos = min(self.focus.max_val, int(round(int(preset["max_pos"]) * span_scale)))
+        coarse_step = max(1, int(round(int(preset["coarse_step"]) * span_scale)))
+        fine_half = max(1, int(round(int(preset["fine_half"]) * span_scale)))
+        fine_step = max(1, int(round(int(preset["fine_step"]) * span_scale)))
+        micro_half = max(1, int(round(int(preset["micro_half"]) * span_scale)))
+        micro_step = max(1, int(round(int(preset["micro_step"]) * span_scale)))
         roi_frac = float(preset["roi_frac"])
 
         self._af_running = True

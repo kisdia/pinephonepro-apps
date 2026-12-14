@@ -123,8 +123,9 @@ def _safe_exists(path: Path) -> Optional[bool]:
 def export_report_markdown(telemetry: TelemetrySnapshot, items: Sequence[DiagnosticItem]) -> str:
     """Render a shareable Markdown system health and diagnostics report."""
     score = compute_health_score(items)
+    dev_title = "OnePlus 6 / SDM845" if "sdm845" in telemetry.kernel_release else "PinePhone Pro"
     lines = [
-        "# PinePhone Pro System Diagnostics Report",
+        f"# {dev_title} System Diagnostics Report",
         "",
         f"- **Generated:** {telemetry.timestamp}",
         f"- **Health Score:** {score}/100",
@@ -198,6 +199,50 @@ class SystemDiagnostics:
         self.patches_dir = patches_dir or Path("/home/mobian/pinephonepro-apps/patches")
         self.runner = runner
         self._cached_kernel_release: Optional[str] = None
+        self._cached_platform: Optional[str] = None
+
+    def _detect_platform(self) -> str:
+        """Detect hardware platform: 'sdm845' (OnePlus 6 / Qualcomm) or 'pinephone_pro'."""
+        if self._cached_platform is not None:
+            return self._cached_platform
+        # Check kernel release first (also works cleanly in unit test mocks)
+        if self._cached_kernel_release is None:
+            rc_u, uname_out, _ = self.runner(["uname", "-r"], 2.0)
+            self._cached_kernel_release = uname_out if rc_u == 0 and uname_out else os.uname().release
+        kern = (self._cached_kernel_release or "").lower()
+        if "rockchip" in kern:
+            self._cached_platform = "pinephone_pro"
+            return self._cached_platform
+        if "sdm845" in kern or "qcom" in kern:
+            self._cached_platform = "sdm845"
+            return self._cached_platform
+        # Fallback to sysfs power_supply & device-tree
+        psu_root = self.sys_root / "class" / "power_supply"
+        if (psu_root / "rk818-battery").is_dir():
+            self._cached_platform = "pinephone_pro"
+            return self._cached_platform
+        if (psu_root / "bq27411-0").is_dir() or (psu_root / "pmi8998-charger").is_dir():
+            self._cached_platform = "sdm845"
+            return self._cached_platform
+        compat = _read_text(self.proc_root / "device-tree" / "compatible", "").replace("\x00", " ").lower()
+        if "qcom,sdm845" in compat or "oneplus,enchilada" in compat:
+            self._cached_platform = "sdm845"
+        else:
+            self._cached_platform = "pinephone_pro"
+        return self._cached_platform
+
+    @property
+    def is_sdm845(self) -> bool:
+        return self._detect_platform() == "sdm845"
+
+    def _wifi_driver_name(self) -> str:
+        drv_link = self.sys_root / "class" / "net" / "wlan0" / "device" / "driver"
+        try:
+            if drv_link.exists():
+                return drv_link.resolve().name
+        except OSError:
+            pass
+        return "ath10k_snoc" if self.is_sdm845 else "brcmfmac"
 
     def _find_battery_dir(self) -> Optional[Path]:
         psu_root = self.sys_root / "class" / "power_supply"
@@ -254,6 +299,7 @@ class SystemDiagnostics:
         rc, out, _ = self.runner(["mmcli", "-m", "any"], 2.5)
         if rc != 0 or not out:
             return "stopped/missing", "--", 0, "--", "--"
+        out = re.sub(r"\x1b\[[0-9;]*m", "", out)
         state = "--"
         tech = "--"
         sig = 0
@@ -313,8 +359,26 @@ class SystemDiagnostics:
 
         therms = self._read_thermals()
         cpu_temp = therms.get("cpu-thermal", 0.0)
+        if cpu_temp <= 0.0:
+            cpu_vals = [
+                v for k, v in therms.items()
+                if re.match(r"^(cpu\d+|cluster\d+)-thermal$", k) and v > 0.0
+            ]
+            if cpu_vals:
+                cpu_temp = max(cpu_vals)
         gpu_temp = therms.get("gpu-thermal", 0.0)
-        bat_temp = (b_t_tenth / 10.0) if b_t_tenth else therms.get("rk818-battery", 0.0)
+        if gpu_temp <= 0.0:
+            gpu_vals = [
+                v for k, v in therms.items()
+                if k.startswith("gpu-") and v > 0.0
+            ]
+            if gpu_vals:
+                gpu_temp = max(gpu_vals)
+        bat_temp = (
+            (b_t_tenth / 10.0)
+            if b_t_tenth
+            else therms.get("rk818-battery", therms.get("bq27411-0", 0.0))
+        )
 
         m_used, m_tot, m_avail, s_used, s_tot = self._read_meminfo_mb()
         try:
@@ -325,8 +389,11 @@ class SystemDiagnostics:
             root_pct, root_avail_gb = 0, 0.0
 
         m_state, m_tech, m_sig, m_op, _ = self._query_modem_quick()
-        eg25_dirs = self._find_eg25_usb_dirs()
-        usb_ctrl = _read_text(eg25_dirs[0] / "power" / "control", "n/a") if eg25_dirs else "not attached"
+        if self.is_sdm845:
+            usb_ctrl = "qcom-soc (integrated)"
+        else:
+            eg25_dirs = self._find_eg25_usb_dirs()
+            usb_ctrl = _read_text(eg25_dirs[0] / "power" / "control", "n/a") if eg25_dirs else "not attached"
 
         return TelemetrySnapshot(
             timestamp=now_str,
@@ -396,6 +463,19 @@ class SystemDiagnostics:
     # ------------------------------------------------------------------
     def _check_kernel_battery_patch(self, snap: TelemetrySnapshot) -> DiagnosticItem:
         kernel = snap.kernel_release
+        if self.is_sdm845:
+            bdir = self._find_battery_dir()
+            bname = bdir.name if bdir else "battery"
+            return DiagnosticItem(
+                id="kernel_battery_patch",
+                category="battery",
+                title="SDM845 Kernel & Battery Fuel Gauge",
+                status="ok",
+                current_value=f"{kernel} ({bname})",
+                recommended_value="Mobian sdm845 mainline kernel",
+                summary="Running Qualcomm SDM845 kernel with native bq27411 fuel gauge and pmi8998 charger.",
+                details="PinePhone Pro RK818/6.18-rockchip patches are not needed on OnePlus 6.",
+            )
         rc, dpkg_out, _ = self.runner(["dpkg-query", "-W", "-f=${Package} ${Status}\n", "linux-image-*"], 2.5)
         has_618 = "linux-image-6.18-rockchip" in dpkg_out
         has_rk818_patch = (self.patches_dir / "rk818_battery.patch").exists()
@@ -557,6 +637,33 @@ class SystemDiagnostics:
         active_mode, persisted_mode, mem_sleep = self.get_sleep_mode()
         rc, gs_out, _ = self.runner(["gsettings", "get", "sm.puri.phosh", "enable-suspend"], 2.0)
         suspend_enabled = (rc == 0 and gs_out.strip().lower() == "true")
+        supports_deep = "deep" in mem_sleep
+
+        if not supports_deep and active_mode == "s2idle":
+            if rc == 0 and not suspend_enabled:
+                return DiagnosticItem(
+                    id="deep_sleep_suspend",
+                    category="battery",
+                    title="Phosh Auto-Suspend Disabled",
+                    status="info",
+                    current_value=f"sm.puri.phosh enable-suspend=false, mem_sleep={mem_sleep}",
+                    recommended_value="enable-suspend=true on battery",
+                    summary="Hardware s2idle low-power sleep is supported, but Phosh auto-suspend is off.",
+                    fix_available=True,
+                    requires_root=False,
+                    fix_label="Enable Auto-Suspend",
+                    fix_command="gsettings set sm.puri.phosh enable-suspend true",
+                    is_optimization=True,
+                )
+            return DiagnosticItem(
+                id="deep_sleep_suspend",
+                category="battery",
+                title="Sleep Mode: s2idle (Native Hardware Idle)",
+                status="ok",
+                current_value=f"mem_sleep={mem_sleep}, enable-suspend={gs_out or 'unknown'}",
+                recommended_value="[s2idle] + enable-suspend=true",
+                summary="SDM845 uses native PSCI/RPMh s2idle suspend for low-power standby.",
+            )
 
         if active_mode == "s2idle" and persisted_mode == "s2idle":
             return DiagnosticItem(
@@ -610,6 +717,17 @@ class SystemDiagnostics:
         )
 
     def _check_wifi_sleep_hook(self) -> DiagnosticItem:
+        if self.is_sdm845:
+            drv = self._wifi_driver_name()
+            return DiagnosticItem(
+                id="wifi_sleep_hook",
+                category="battery",
+                title=f"Wi-Fi Suspend Handling ({drv})",
+                status="ok",
+                current_value=f"driver={drv} (native suspend)",
+                recommended_value="Native driver suspend (no brcmfmac hook)",
+                summary=f"Qualcomm {drv} Wi-Fi suspends natively; PinePhone Pro brcmfmac teardown hook is not needed.",
+            )
         active_mode, _, _ = self.get_sleep_mode()
         hook = self.usr_root / self.BRCM_SLEEP_HOOK_REL
         exists = hook.is_file()
@@ -644,10 +762,66 @@ class SystemDiagnostics:
     def _check_modem_status(self, snap: TelemetrySnapshot) -> DiagnosticItem:
         rc_r, radio_out, _ = self.runner(["nmcli", "radio", "wwan"], 2.0)
         wwan_on = rc_r == 0 and radio_out.strip().lower() == "enabled"
-        rc_eg, eg_out, _ = self.runner(["systemctl", "is-active", "eg25-manager"], 2.0)
         rc_mm, mm_out, _ = self.runner(["systemctl", "is-active", "ModemManager"], 2.0)
-        eg_active = eg_out.strip() == "active"
         mm_active = mm_out.strip() == "active"
+
+        if self.is_sdm845:
+            qcom_daemons = ("qrtr-ns", "pd-mapper", "rmtfs", "tqftpserv")
+            down = []
+            for svc in qcom_daemons:
+                _, st_out, _ = self.runner(["systemctl", "is-active", svc], 2.0)
+                if st_out.strip() != "active":
+                    down.append(f"{svc}={st_out.strip() or 'down'}")
+            if not wwan_on:
+                return DiagnosticItem(
+                    id="modem_status",
+                    category="modem",
+                    title="Cellular WWAN Radio Disabled",
+                    status="warn",
+                    current_value="nmcli radio wwan: disabled",
+                    recommended_value="enabled",
+                    summary="Mobile data radio is turned off in NetworkManager.",
+                    fix_available=True,
+                    requires_root=False,
+                    fix_label="Enable WWAN",
+                    fix_command="nmcli radio wwan on",
+                )
+            if not mm_active or down or "stopped" in snap.modem_state or "missing" in snap.modem_state:
+                return DiagnosticItem(
+                    id="modem_status",
+                    category="modem",
+                    title="Qualcomm Modem Services Degraded",
+                    status="error",
+                    current_value=f"modem={snap.modem_state}, ModemManager={mm_out or 'down'}, issues={', '.join(down) or 'none'}",
+                    recommended_value="ModemManager + qrtr-ns/pd-mapper/rmtfs/tqftpserv active",
+                    summary="Qualcomm SDM845 modem or QRTR support daemons need recovery.",
+                    fix_available=True,
+                    requires_root=True,
+                    fix_label="Restart ModemManager",
+                    fix_command="systemctl restart qrtr-ns pd-mapper rmtfs tqftpserv ModemManager",
+                )
+            if snap.modem_state.startswith("failed"):
+                return DiagnosticItem(
+                    id="modem_status",
+                    category="modem",
+                    title="Qualcomm 4G Modem Ready (No SIM)",
+                    status="info",
+                    current_value=f"{snap.modem_state} (ModemManager + QRTR active)",
+                    recommended_value="Insert SIM card for cellular registration",
+                    summary="SDM845 modem and Qualcomm QRTR/IPA daemons are active; waiting for SIM card.",
+                )
+            return DiagnosticItem(
+                id="modem_status",
+                category="modem",
+                title="Qualcomm 4G Cellular Modem",
+                status="ok",
+                current_value=f"{snap.modem_state}, {snap.modem_tech} {snap.modem_signal}% ({snap.modem_operator})",
+                recommended_value="registered / connected",
+                summary="SDM845 qcom-soc modem, QRTR services, and ModemManager are healthy.",
+            )
+
+        rc_eg, eg_out, _ = self.runner(["systemctl", "is-active", "eg25-manager"], 2.0)
+        eg_active = eg_out.strip() == "active"
 
         if not wwan_on:
             return DiagnosticItem(
@@ -699,6 +873,16 @@ class SystemDiagnostics:
         )
 
     def _check_modem_usb_power(self) -> DiagnosticItem:
+        if self.is_sdm845:
+            return DiagnosticItem(
+                id="modem_usb_power",
+                category="modem",
+                title="Integrated Qualcomm Modem Power (QRTR/IPA)",
+                status="ok",
+                current_value="qcom-soc integrated modem (no USB EG25-G)",
+                recommended_value="Integrated QRTR/IPA transport",
+                summary="OnePlus 6 uses an integrated SDM845 modem; Quectel EG25-G USB persist rules are not needed.",
+            )
         devs = self._find_eg25_usb_dirs()
         rule_path = self.etc_root / "udev" / "rules.d" / "81-modem-eg25-ppp.rules"
         dropin_path = self.etc_root / "systemd" / "system" / "eg25-manager.service.d" / "restart.conf"
@@ -792,6 +976,10 @@ class SystemDiagnostics:
         rl0_int = _read_int(cpu_base / "policy0" / "schedutil" / "rate_limit_us", 0)
         rl4_int = _read_int(cpu_base / "policy4" / "schedutil" / "rate_limit_us", 0)
         gpu_poll_p = self.sys_root / "class" / "devfreq" / "ff9a0000.gpu" / "polling_interval"
+        if not gpu_poll_p.exists():
+            alt_gpu = self.sys_root / "class" / "devfreq" / "5000000.gpu" / "polling_interval"
+            if alt_gpu.exists():
+                gpu_poll_p = alt_gpu
         gpu_poll_int = _read_int(gpu_poll_p, 0) if gpu_poll_p.exists() else None
         conf = self.etc_root / "tmpfiles.d" / "cpufreq-schedutil.conf"
         needs_opt = (
@@ -810,7 +998,7 @@ class SystemDiagnostics:
                 "w /sys/devices/system/cpu/cpufreq/policy4/schedutil/rate_limit_us - - - - 5000",
             ]
             if gpu_poll_p.exists():
-                lines.append("w /sys/class/devfreq/ff9a0000.gpu/polling_interval - - - - 100")
+                lines.append(f"w {gpu_poll_p} - - - - 100")
             body = "\\n".join(lines) + "\\n"
             cmd = (
                 f"printf '{body}' > /etc/tmpfiles.d/cpufreq-schedutil.conf "
@@ -845,9 +1033,52 @@ class SystemDiagnostics:
 
     def _check_thermal_policy(self, snap: TelemetrySnapshot) -> DiagnosticItem:
         th_root = self.sys_root / "class" / "thermal"
+        max_t = max(snap.cpu_temp_c, snap.gpu_temp_c)
+
+        if self.is_sdm845:
+            mglru_ttl = _read_int(self.sys_root / "kernel" / "mm" / "lru_gen" / "min_ttl_ms", 0)
+            conf = self.etc_root / "tmpfiles.d" / "pinephonepro-thermal-vm.conf"
+            if max_t >= 85.0:
+                return DiagnosticItem(
+                    id="thermal_policy",
+                    category="thermal",
+                    title="High SDM845 Temperature Alert",
+                    status="error",
+                    current_value=f"CPU {snap.cpu_temp_c:.1f}°C, GPU {snap.gpu_temp_c:.1f}°C",
+                    recommended_value="< 75°C",
+                    summary="Snapdragon 845 SoC is running hot; heavy loads will throttle.",
+                )
+            if max_t >= 72.0 or mglru_ttl < 1000 or not conf.exists():
+                cmd = (
+                    "printf 'w /sys/kernel/mm/lru_gen/min_ttl_ms - - - - 1000\\n' "
+                    "> /etc/tmpfiles.d/pinephonepro-thermal-vm.conf && systemd-tmpfiles --create /etc/tmpfiles.d/pinephonepro-thermal-vm.conf"
+                )
+                return DiagnosticItem(
+                    id="thermal_policy",
+                    category="thermal",
+                    title="SoC Thermals & MGLRU Working-Set Protection",
+                    status="warn" if max_t >= 72.0 else "info",
+                    current_value=f"CPU {snap.cpu_temp_c:.1f}°C, GPU {snap.gpu_temp_c:.1f}°C, mglru_min_ttl={mglru_ttl}ms",
+                    recommended_value="step_wise (SDM845 default) + MGLRU min_ttl_ms=1000",
+                    summary="Set MGLRU min_ttl_ms=1000 ms while keeping native SDM845 thermal zones intact.",
+                    fix_available=True,
+                    requires_root=True,
+                    fix_label="Set MGLRU Protection",
+                    fix_command=cmd,
+                    is_optimization=True,
+                )
+            return DiagnosticItem(
+                id="thermal_policy",
+                category="thermal",
+                title="SoC Thermals & MGLRU",
+                status="ok",
+                current_value=f"CPU {snap.cpu_temp_c:.1f}°C, GPU {snap.gpu_temp_c:.1f}°C (mglru={mglru_ttl}ms)",
+                recommended_value="< 72°C, MGLRU min_ttl_ms=1000",
+                summary="SDM845 thermal zones and MGLRU working-set protection are healthy.",
+            )
+
         policies = [_read_text(th_root / f"thermal_zone{i}" / "policy", "?") for i in (0, 1, 2)]
         conf = self.etc_root / "tmpfiles.d" / "pinephonepro-thermal-vm.conf"
-        max_t = max(snap.cpu_temp_c, snap.gpu_temp_c)
 
         if max_t >= 82.0:
             return DiagnosticItem(
@@ -938,7 +1169,7 @@ class SystemDiagnostics:
         if not active or not protects_core:
             cmd = (
                 "apt-get install -y earlyoom && "
-                "printf 'EARLYOOM_ARGS=\"-m 5 -s 10 -r 60 --avoid \\x27(^|/)(phosh|phoc|pipewire|wireplumber|dbus-daemon|systemd|ModemManager|eg25-manager|sshd)$\\x27\"\\n' "
+                "printf 'EARLYOOM_ARGS=\"-m 5 -s 10 -r 60 --avoid \\x27(^|/)(phosh|phoc|pipewire|wireplumber|dbus-daemon|systemd|ModemManager|eg25-manager|qrtr-ns|pd-mapper|rmtfs|tqftpserv|sshd)$\\x27\"\\n' "
                 "> /etc/default/earlyoom && systemctl enable --now earlyoom"
             )
             return DiagnosticItem(
@@ -947,8 +1178,8 @@ class SystemDiagnostics:
                 title="EarlyOOM Crash Guard",
                 status="warn" if not active else "info",
                 current_value=f"earlyoom={out or 'inactive'}, protects_phosh_modem={protects_core}",
-                recommended_value="active + protecting phosh/phoc/ModemManager/eg25-manager",
-                summary="EarlyOOM prevents 4 GB out-of-memory lockups while keeping cellular/shell alive.",
+                recommended_value="active + protecting phosh/phoc/ModemManager/modem daemons",
+                summary="EarlyOOM prevents out-of-memory lockups while keeping cellular/shell alive.",
                 fix_available=True,
                 requires_root=True,
                 fix_label="Configure EarlyOOM",
@@ -960,7 +1191,7 @@ class SystemDiagnostics:
             category="memory",
             title="EarlyOOM Memory Guard",
             status="ok",
-            current_value="active (protects phosh, phoc, ModemManager, eg25-manager)",
+            current_value="active (protects phosh, phoc, ModemManager, modem daemons)",
             recommended_value="active",
             summary="EarlyOOM is guarding system responsiveness without killing telephony/shell.",
         )
@@ -1379,6 +1610,7 @@ class SystemDiagnostics:
     def _check_mmc_io_scheduler(self) -> DiagnosticItem:
         block_root = self.sys_root / "block"
         devs: List[tuple[str, str, str, int]] = []
+        is_ufs = False
         if block_root.is_dir():
             for blk in sorted(block_root.iterdir()):
                 if not re.match(r"^mmcblk\d+$", blk.name):
@@ -1387,6 +1619,15 @@ class SystemDiagnostics:
                 active_sched = _parse_bracketed_option(raw_sched)
                 ra_kb = _read_int(blk / "queue" / "read_ahead_kb", 0)
                 devs.append((blk.name, active_sched, raw_sched, ra_kb))
+            if not devs and self.is_sdm845:
+                # OnePlus 6 uses UFS flash storage (/dev/sda)
+                sda = block_root / "sda"
+                if sda.is_dir():
+                    is_ufs = True
+                    raw_sched = _read_text(sda / "queue" / "scheduler", "")
+                    active_sched = _parse_bracketed_option(raw_sched)
+                    ra_kb = _read_int(sda / "queue" / "read_ahead_kb", 0)
+                    devs.append(("sda", active_sched, raw_sched, ra_kb))
 
         root_opts = ""
         for line in _read_text(self.proc_root / "mounts").splitlines():
@@ -1402,29 +1643,39 @@ class SystemDiagnostics:
         ) or (bool(devs) and not udev_rule.exists())
 
         root_note = (
-            "Root '/' mounts with relatime; adding 'noatime' in /etc/fstab (matching /media/sd) avoids metadata writes on reads."
+            "Root '/' mounts with relatime; adding 'noatime' in /etc/fstab avoids metadata writes on reads."
             if "relatime" in root_opts
             else (f"Root mount options: {root_opts}." if root_opts else "Check /etc/fstab for noatime on flash rootfs.")
         )
-        dev_summary = ", ".join(f"{n}:{s or '?'}({ra}K)" for n, s, _, ra in devs) if devs else "no mmcblk devices"
+        dev_summary = ", ".join(f"{n}:{s or '?'}({ra}K)" for n, s, _, ra in devs) if devs else "no flash block devices"
+        title = "UFS Flash I/O Scheduler" if is_ufs else "eMMC & SD Flash I/O Scheduler"
         if needs_opt:
-            cmd = (
-                "printf 'ACTION==\"add|change\", KERNEL==\"mmcblk[0-9]\", "
-                "ATTR{queue/scheduler}=\"none\", ATTR{queue/read_ahead_kb}=\"256\"\\n' "
-                "> /etc/udev/rules.d/60-pinephonepro-mmc-io.rules && "
-                "for q in /sys/block/mmcblk[0-9]/queue; do "
-                "[ -w \"$q/scheduler\" ] && echo none > \"$q/scheduler\" 2>/dev/null || true; "
-                "[ -w \"$q/read_ahead_kb\" ] && echo 256 > \"$q/read_ahead_kb\" 2>/dev/null || true; "
-                "done && udevadm control --reload-rules"
-            )
+            if is_ufs:
+                cmd = (
+                    "printf 'ACTION==\"add|change\", KERNEL==\"sda\", "
+                    "ATTR{queue/scheduler}=\"none\", ATTR{queue/read_ahead_kb}=\"256\"\\n' "
+                    "> /etc/udev/rules.d/60-pinephonepro-mmc-io.rules && "
+                    "echo 256 > /sys/block/sda/queue/read_ahead_kb 2>/dev/null || true; "
+                    "udevadm control --reload-rules"
+                )
+            else:
+                cmd = (
+                    "printf 'ACTION==\"add|change\", KERNEL==\"mmcblk[0-9]\", "
+                    "ATTR{queue/scheduler}=\"none\", ATTR{queue/read_ahead_kb}=\"256\"\\n' "
+                    "> /etc/udev/rules.d/60-pinephonepro-mmc-io.rules && "
+                    "for q in /sys/block/mmcblk[0-9]/queue; do "
+                    "[ -w \"$q/scheduler\" ] && echo none > \"$q/scheduler\" 2>/dev/null || true; "
+                    "[ -w \"$q/read_ahead_kb\" ] && echo 256 > \"$q/read_ahead_kb\" 2>/dev/null || true; "
+                    "done && udevadm control --reload-rules"
+                )
             return DiagnosticItem(
                 id="kernel_mmc_io",
                 category="kernel",
-                title="eMMC & SD Flash I/O Scheduler",
+                title=title,
                 status="info",
                 current_value=f"{dev_summary}; udev={'yes' if udev_rule.exists() else 'no'}",
                 recommended_value="scheduler=none, read_ahead_kb=256",
-                summary="Switch flash MMC devices from mq-deadline to 'none' and raise read-ahead to 256 KiB for faster app launches.",
+                summary="Keep flash storage on 'none' scheduler and raise read-ahead to 256 KiB for faster app launches.",
                 details=root_note,
                 fix_available=True,
                 requires_root=True,
@@ -1435,7 +1686,7 @@ class SystemDiagnostics:
         return DiagnosticItem(
             id="kernel_mmc_io",
             category="kernel",
-            title="eMMC & SD Flash I/O Scheduler",
+            title=title,
             status="ok",
             current_value=dev_summary,
             recommended_value="scheduler=none, read_ahead_kb=256",
@@ -1510,6 +1761,22 @@ class SystemDiagnostics:
     )
 
     def _check_wifi_bt_firmware(self) -> DiagnosticItem:
+        operstate = _read_text(self.sys_root / "class" / "net" / "wlan0" / "operstate", "missing")
+        drv_link = self.sys_root / "class" / "net" / "wlan0" / "device" / "driver"
+        if drv_link.exists():
+            try:
+                drv = drv_link.resolve().name
+            except OSError:
+                drv = ""
+            if drv and "brcm" not in drv:
+                return DiagnosticItem(
+                    id="wifi_bt_firmware",
+                    category="kernel",
+                    title="Wi-Fi/BT Firmware (Qualcomm WCN3990)",
+                    status="ok",
+                    current_value=f"driver={drv}, wlan0={operstate}",
+                    summary=f"Non-Broadcom Wi-Fi driver ({drv}) active; BCM43455 check not applicable.",
+                )
         hcd = self.firmware_root / "brcm" / "BCM4345C0.hcd"
         rpi_patch = False
         try:
@@ -1517,7 +1784,6 @@ class SystemDiagnostics:
                 rpi_patch = b"Raspberry" in hcd.read_bytes()
         except OSError:
             pass
-        operstate = _read_text(self.sys_root / "class" / "net" / "wlan0" / "operstate", "missing")
 
         if rpi_patch:
             return DiagnosticItem(
@@ -1588,11 +1854,12 @@ class SystemDiagnostics:
         if udc_states:
             extras.append(f"UDC: {', '.join(udc_states)}")
 
+        wifi_drv = self._wifi_driver_name()
         if ps_state == "off":
             return DiagnosticItem(
                 id="kernel_wifi_tcp",
                 category="kernel",
-                title="Wi-Fi Power Save Off (brcmfmac)",
+                title=f"Wi-Fi Power Save Off ({wifi_drv})",
                 status="warn",
                 current_value=f"wlan0 power_save=off, tcp={tcp_cc} ({qdisc})",
                 recommended_value="wlan0 power_save=on",
@@ -1634,11 +1901,29 @@ class SystemDiagnostics:
             status="ok",
             current_value=f"wlan0 power_save={ps_state}, tcp={tcp_cc} ({qdisc})",
             recommended_value="wlan0 power_save=on, fq_codel + bbr (if built)",
-            summary="brcmfmac Wi-Fi power saving and fq_codel queuing are active.",
+            summary=f"{wifi_drv} Wi-Fi power saving and fq_codel queuing are active.",
             details="; ".join(extras),
         )
 
     def _check_kernel_driver_roadmap(self) -> DiagnosticItem:
+        if self.is_sdm845:
+            return DiagnosticItem(
+                id="kernel_driver_roadmap",
+                category="kernel",
+                title="OnePlus 6 (SDM845) Platform Advisories",
+                status="info",
+                current_value="SDM845 mainline Mobian advisories",
+                recommended_value="Keep Mobian sdm845 kernel updated",
+                summary=(
+                    "1) Native s2idle PSCI/RPMh suspend handles standby power; "
+                    "2) Add noatime to '/' in /etc/fstab for UFS longevity; "
+                    "3) Qualcomm CAMSS + libcamera exposes rear IMX519/IMX376 & front IMX371; "
+                    "4) Venus V4L2 handles hardware H.264/VP9 decode."
+                ),
+                details=(
+                    "ZRAM uses lzo-rle/lz4 with 6 GB RAM. Integrated SDM845 modem uses qrtr-ns/pd-mapper/rmtfs/tqftpserv."
+                ),
+            )
         return DiagnosticItem(
             id="kernel_driver_roadmap",
             category="kernel",

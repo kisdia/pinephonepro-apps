@@ -106,19 +106,38 @@ pub fn discover_cameras() -> Vec<CameraDevice> {
                         .get("node.description")
                         .and_then(|v| v.as_str())
                         .unwrap_or(node_name);
+                    let sensor = props
+                        .get("device.product.name")
+                        .or_else(|| props.get("node.nick"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    let loc = props
+                        .get("api.libcamera.location")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    let rotation = props
+                        .get("api.libcamera.rotation")
+                        .and_then(|v| v.as_i64())
+                        .unwrap_or(if loc == "front" { 90 } else { 270 });
                     let desc_low = desc.to_ascii_lowercase();
                     let name_low = node_name.to_ascii_lowercase();
-                    let is_front = desc_low.contains("front")
+                    let is_front = loc == "front"
+                        || desc_low.contains("front")
                         || name_low.contains("camera_36")
-                        || name_low.contains("ov8858");
+                        || name_low.contains("ov8858")
+                        || sensor.contains("ov8858")
+                        || sensor.contains("imx371");
                     let facing = if is_front {
                         CameraFacing::Front
                     } else {
                         CameraFacing::Rear
                     };
-                    let flip_method = match facing {
-                        CameraFacing::Front => "rotate-180",
-                        CameraFacing::Rear => "none",
+                    let flip_method = if rotation == 90 {
+                        "rotate-180"
+                    } else {
+                        "none"
                     };
                     cams.push(CameraDevice {
                         facing,
@@ -129,6 +148,22 @@ pub fn discover_cameras() -> Vec<CameraDevice> {
             }
         }
     }
+    // Order rear cameras first; prefer imx376/imx258 over imx519 for reliable startup on OnePlus 6
+    cams.sort_by_key(|c| {
+        let low = c.node_name.to_ascii_lowercase();
+        let face_rank = match c.facing {
+            CameraFacing::Rear => 0,
+            CameraFacing::Front => 1,
+        };
+        let sensor_rank = if low.contains("i2c-bus_1_camera_10") {
+            0
+        } else if low.contains("camera_1a") && low.contains("ff110000") {
+            0
+        } else {
+            1
+        };
+        (face_rank, sensor_rank)
+    });
 
     // Fallback defaults verified for Mobian PinePhone Pro libcamera PipeWire nodes
     if cams.is_empty() {
@@ -450,10 +485,15 @@ fn build_watch_pipeline(cam: &CameraDevice) -> String {
             appsink name=sink emit-signals=false drop=true max-buffers=1 sync=false"
             .to_string();
     }
+    let src_caps = if cam.node_name.contains("cci_ac4a000") {
+        "video/x-raw,format=RGBA,width=1280,height=720"
+    } else {
+        "video/x-raw,width=1280,height=720"
+    };
     format!(
         "pipewiresrc target-object=\"{}\" do-timestamp=true ! \
-         video/x-raw,width=1280,height=720 ! \
-         videorate drop-only=true ! video/x-raw,width=1280,height=720,framerate=6/1 ! \
+         {src_caps} ! \
+         videorate drop-only=true ! {src_caps},framerate=6/1 ! \
          videoflip method={} ! \
          videoscale ! video/x-raw,width=320,height=180 ! \
          videoconvert ! video/x-raw,format=BGRA ! \
@@ -494,10 +534,15 @@ fn build_record_pipeline(cam: &CameraDevice, out_path: &PathBuf, with_audio: boo
         );
     }
 
+    let src_caps = if cam.node_name.contains("cci_ac4a000") {
+        "video/x-raw,format=RGBA,width=1280,height=720"
+    } else {
+        "video/x-raw,width=1280,height=720"
+    };
     format!(
         "pipewiresrc target-object=\"{}\" do-timestamp=true ! \
-         video/x-raw,width=1280,height=720 ! \
-         videorate drop-only=true ! video/x-raw,width=1280,height=720,framerate=15/1 ! \
+         {src_caps} ! \
+         videorate drop-only=true ! {src_caps},framerate=15/1 ! \
          videoflip method={} ! \
          tee name=t \
          t. ! queue leaky=downstream max-size-buffers=2 ! videoscale ! video/x-raw,width=320,height=180 ! videoconvert ! video/x-raw,format=BGRA ! appsink name=sink emit-signals=false drop=true max-buffers=1 sync=false \

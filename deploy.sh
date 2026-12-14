@@ -66,9 +66,15 @@ if [ "$(id -u)" -eq 0 ]; then
   exit 1
 fi
 
-banner "PinePhone Pro Apps — Full Deployment"
+banner "PinePhone Pro / OnePlus 6 Apps — Full Deployment"
+IS_SDM845=0
+if uname -r | grep -qiE 'sdm845|qcom' || grep -qiE 'oneplus|sdm845' /proc/device-tree/compatible 2>/dev/null; then
+  IS_SDM845=1
+fi
+DEVICE_MODEL="$(tr -d '\0' < /proc/device-tree/model 2>/dev/null || echo 'Unknown')"
 info "Repository: $REPO_DIR"
 info "User:       $USER (HOME=$HOME)"
+info "Device:     $DEVICE_MODEL (sdm845=$IS_SDM845)"
 info "Kernel:     $(uname -r) ($(uname -m))"
 
 # Request sudo upfront and keep the credential alive until script exit
@@ -218,7 +224,9 @@ elif [ "$(uname -m)" = "aarch64" ]; then
   mkdir -p "$PIPER_DIR" "$PIPER_VOICES"
   if [ ! -x "$PIPER_BIN" ]; then
     info "Downloading Piper ARM64 binary (~26 MB)..."
-    if curl -fsSL --retry 3 -o /tmp/piper_aarch64.tar.gz \
+    if curl -4 -fsSL --retry 3 --retry-all-errors -o /tmp/piper_aarch64.tar.gz \
+      "https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_linux_aarch64.tar.gz" || \
+       curl -fsSL --retry 3 -o /tmp/piper_aarch64.tar.gz \
       "https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_linux_aarch64.tar.gz"; then
       tar -xzf /tmp/piper_aarch64.tar.gz -C "$PIPER_DIR" --strip-components=1
       ln -sf "$PIPER_DIR/piper" "$PIPER_BIN"
@@ -233,10 +241,14 @@ elif [ "$(uname -m)" = "aarch64" ]; then
 
   if [ ! -s "$PIPER_MODEL" ] || [ ! -s "$PIPER_MODEL_JSON" ]; then
     info "Downloading en_US-ryan-medium voice model (~63 MB)..."
-    if curl -fsSL --retry 3 -o "$PIPER_MODEL" \
+    if (curl -4 -fsSL --retry 3 --retry-all-errors -o "$PIPER_MODEL" \
       "https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/en/en_US/ryan/medium/en_US-ryan-medium.onnx" && \
-       curl -fsSL --retry 3 -o "$PIPER_MODEL_JSON" \
-      "https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/en/en_US/ryan/medium/en_US-ryan-medium.onnx.json"; then
+        curl -4 -fsSL --retry 3 --retry-all-errors -o "$PIPER_MODEL_JSON" \
+      "https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/en/en_US/ryan/medium/en_US-ryan-medium.onnx.json") || \
+       (curl -fsSL --retry 3 -o "$PIPER_MODEL" \
+      "https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/en/en_US/ryan/medium/en_US-ryan-medium.onnx" && \
+        curl -fsSL --retry 3 -o "$PIPER_MODEL_JSON" \
+      "https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/en/en_US/ryan/medium/en_US-ryan-medium.onnx.json"); then
       info "Installed Piper voice model at $PIPER_MODEL"
     else
       rm -f "$PIPER_MODEL" "$PIPER_MODEL_JSON"
@@ -276,28 +288,49 @@ fi
 if [ "$SKIP_TUNING" -eq 0 ]; then
   info "Configuring CPU schedutil governor, thermal power_allocator, MGLRU, ZRAM, EarlyOOM, and journald limits..."
 
-  # CPU schedutil governor + 2000 us rate limit
+  # CPU schedutil governor + balanced DVFS rate limits (and GPU devfreq polling if present)
   if [ -d /sys/devices/system/cpu/cpufreq/policy0 ]; then
-    sudo tee /etc/tmpfiles.d/cpufreq-schedutil.conf > /dev/null <<'EOF'
-w /sys/devices/system/cpu/cpufreq/policy0/scaling_governor - - - - schedutil
-w /sys/devices/system/cpu/cpufreq/policy4/scaling_governor - - - - schedutil
-w /sys/devices/system/cpu/cpufreq/policy0/schedutil/rate_limit_us - - - - 2000
-w /sys/devices/system/cpu/cpufreq/policy4/schedutil/rate_limit_us - - - - 2000
-EOF
+    {
+      echo "w /sys/devices/system/cpu/cpufreq/policy0/scaling_governor - - - - schedutil"
+      echo "w /sys/devices/system/cpu/cpufreq/policy4/scaling_governor - - - - schedutil"
+      echo "w /sys/devices/system/cpu/cpufreq/policy0/schedutil/rate_limit_us - - - - 10000"
+      echo "w /sys/devices/system/cpu/cpufreq/policy4/schedutil/rate_limit_us - - - - 5000"
+      if [ -f /sys/class/devfreq/ff9a0000.gpu/polling_interval ]; then
+        echo "w /sys/class/devfreq/ff9a0000.gpu/polling_interval - - - - 100"
+      elif [ -f /sys/class/devfreq/5000000.gpu/polling_interval ]; then
+        echo "w /sys/class/devfreq/5000000.gpu/polling_interval - - - - 100"
+      fi
+    } | sudo tee /etc/tmpfiles.d/cpufreq-schedutil.conf > /dev/null
     sudo systemd-tmpfiles --create /etc/tmpfiles.d/cpufreq-schedutil.conf 2>/dev/null || true
   fi
 
-  # Thermal power_allocator + MGLRU 1000 ms working-set protection
-  sudo tee /etc/tmpfiles.d/pinephonepro-thermal-vm.conf > /dev/null <<'EOF'
+  # Thermal policy (RK3399 only) + MGLRU 1000 ms working-set protection
+  if [ "$IS_SDM845" -eq 1 ]; then
+    sudo tee /etc/tmpfiles.d/pinephonepro-thermal-vm.conf > /dev/null <<'EOF'
+w /sys/kernel/mm/lru_gen/min_ttl_ms - - - - 1000
+EOF
+  else
+    sudo tee /etc/tmpfiles.d/pinephonepro-thermal-vm.conf > /dev/null <<'EOF'
 w /sys/class/thermal/thermal_zone0/policy - - - - power_allocator
 w /sys/class/thermal/thermal_zone1/policy - - - - power_allocator
 w /sys/class/thermal/thermal_zone2/policy - - - - power_allocator
 w /sys/kernel/mm/lru_gen/min_ttl_ms - - - - 1000
 EOF
+  fi
   sudo systemd-tmpfiles --create /etc/tmpfiles.d/pinephonepro-thermal-vm.conf 2>/dev/null || true
 
-  # Quiet kernel console in U-Boot if u-boot-update is installed
-  if command -v u-boot-update >/dev/null 2>&1; then
+  # THP madvise + MGLRU enabled
+  if [ -f /sys/kernel/mm/transparent_hugepage/enabled ]; then
+    sudo tee /etc/tmpfiles.d/pinephonepro-kernel-mm.conf > /dev/null <<'EOF'
+w /sys/kernel/mm/transparent_hugepage/enabled - - - - madvise
+w /sys/kernel/mm/transparent_hugepage/defrag - - - - defer+madvise
+w /sys/kernel/mm/lru_gen/enabled - - - - y
+EOF
+    sudo systemd-tmpfiles --create /etc/tmpfiles.d/pinephonepro-kernel-mm.conf 2>/dev/null || true
+  fi
+
+  # Quiet kernel console in U-Boot if u-boot-update is installed (PinePhone Pro only)
+  if [ "$IS_SDM845" -eq 0 ] && command -v u-boot-update >/dev/null 2>&1; then
     sudo mkdir -p /etc/u-boot-menu/conf.d
     sudo tee /etc/u-boot-menu/conf.d/99-pinephonepro.conf > /dev/null <<'EOF'
 U_BOOT_DEFAULT="l0"
@@ -320,13 +353,19 @@ vm.dirty_ratio = 10
 vm.vfs_cache_pressure = 50
 kernel.printk = 3 4 1 3
 EOF
+  sudo tee /etc/sysctl.d/99-pinephonepro-kernel-opt.conf > /dev/null <<'EOF'
+vm.watermark_boost_factor = 0
+vm.watermark_scale_factor = 125
+vm.dirty_writeback_centisecs = 1500
+vm.dirty_expire_centisecs = 3000
+EOF
   sudo sysctl --system >/dev/null 2>&1 || true
   sudo systemctl daemon-reload
   sudo systemctl start systemd-zram-setup@zram0.service 2>/dev/null || true
 
-  # EarlyOOM protection (protects Phosh, PipeWire, and cellular modem daemons)
+  # EarlyOOM protection (protects Phosh, PipeWire, and cellular modem daemons on both PPP and SDM845)
   sudo tee /etc/default/earlyoom > /dev/null <<'EOF'
-EARLYOOM_ARGS="-m 5 -s 10 -r 60 --avoid '(^|/)(phosh|phoc|pipewire|wireplumber|dbus-daemon|systemd|ModemManager|eg25-manager|sshd)$'"
+EARLYOOM_ARGS="-m 5 -s 10 -r 60 --avoid '(^|/)(phosh|phoc|pipewire|wireplumber|dbus-daemon|systemd|ModemManager|eg25-manager|qrtr-ns|pd-mapper|rmtfs|tqftpserv|sshd)$'"
 EOF
   sudo systemctl enable --now earlyoom 2>/dev/null || true
 
@@ -378,10 +417,12 @@ EOF
     systemctl --user mask "$u" 2>/dev/null || true
   done
 
-  # Apply Quectel EG25-G 4G modem USB persist fix (prevents 3s autosuspend drops)
-  if [ -x "$REPO_DIR/patches/fix-eg25-modem.sh" ]; then
+  # Apply Quectel EG25-G 4G modem USB persist fix only on PinePhone / EG25 hardware
+  if [ "$IS_SDM845" -eq 0 ] && [ -x "$REPO_DIR/patches/fix-eg25-modem.sh" ]; then
     info "Applying Quectel EG25-G modem USB persistence rules..."
     sudo "$REPO_DIR/patches/fix-eg25-modem.sh" || warn "Modem fix script reported a non-fatal warning."
+  elif [ "$IS_SDM845" -eq 1 ]; then
+    info "Skipping EG25-G USB modem fix on Qualcomm SDM845 (integrated qcom-soc modem)."
   fi
 else
   info "Skipping system tuning (--skip-tuning)."

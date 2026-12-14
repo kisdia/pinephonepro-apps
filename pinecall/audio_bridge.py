@@ -128,16 +128,19 @@ def synthesize_piper_pcm16(text: str, model_path: str, target_rate: int = 16000)
 
 
 class RT5640CallBridge:
-    """Routes RT5640 PinePhone Pro modem voice channels between cellular IN3/LOUT and PipeWire."""
+    """Routes modem voice audio between cellular audio path and PipeWire (RT5640 or SDM845 Q6Voice)."""
 
     CTL_RX_CAPTURE = "name='Stereo ADC MIXR ADC1 Switch'"
     CTL_MIC_LOOPBACK = "name='DAC MIXL Stereo ADC Switch'"
     CTL_TX_PLAYBACK = "name='DAC MIXL INF1 Switch'"
+    CTL_QCOM_VOICE_RX = "name='SLIMBUS_0_RX Voice Mixer VoiceMMode1'"
+    CTL_QCOM_VOICE_TX = "name='VoiceMMode1 Capture Mixer SLIMBUS_0_TX'"
 
     def __init__(self, card: str = "0", runner: CommandRunner = default_runner) -> None:
         self.card = card
         self.runner = runner
         self.engaged = False
+        self.backend = "rt5640"
 
     def _cset(self, control: str, val: str) -> bool:
         rc, _, err = self.runner(["amixer", "-c", self.card, "cset", control, val], 3.0)
@@ -149,19 +152,43 @@ class RT5640CallBridge:
     def probe_controls(self) -> Tuple[bool, str]:
         rc, out, err = self.runner(["amixer", "-c", self.card, "cget", self.CTL_TX_PLAYBACK], 2.5)
         if rc == 0 and "DAC MIXL INF1 Switch" in out:
+            self.backend = "rt5640"
             return True, f"RT5640 card {self.card} modem mixer controls accessible"
-        return False, err or "RT5640 mixer controls not detected"
+        rc_q, out_q, _ = self.runner(["amixer", "-c", self.card, "cget", self.CTL_QCOM_VOICE_RX], 2.5)
+        if rc_q == 0 and "VoiceMMode1" in out_q:
+            self.backend = "qcom_sdm845"
+            return True, f"Qualcomm SDM845 card {self.card} Q6Voice/CallAudio controls accessible"
+        return False, err or "Modem audio mixer controls not detected"
 
     def engage_ai_bridge(self, mute_room_mic: bool = True) -> bool:
-        """Route remote caller (Right capture) -> PipeWire and PipeWire (Left playback) -> Modem TX."""
+        """Route remote caller -> PipeWire and PipeWire -> Modem TX."""
+        if self.backend == "qcom_sdm845":
+            # On SDM845 (OnePlus 6), CallAudio/PipeWire manages VoiceCall UCM routes directly.
+            ok1 = self._cset(self.CTL_QCOM_VOICE_RX, "1")
+            ok2 = self._cset(self.CTL_QCOM_VOICE_TX, "1")
+            self.engaged = ok1 and ok2
+            return self.engaged
         ok1 = self._cset(self.CTL_RX_CAPTURE, "on")
         ok2 = self._cset(self.CTL_MIC_LOOPBACK, "off" if mute_room_mic else "on")
         ok3 = self._cset(self.CTL_TX_PLAYBACK, "on")
-        self.engaged = ok1 and ok3
-        return self.engaged
+        if ok1 and ok3:
+            self.engaged = True
+            return True
+        # Auto-detect SDM845 Q6Voice fallback if RT5640 controls are absent
+        ok_q1 = self._cset(self.CTL_QCOM_VOICE_RX, "1")
+        ok_q2 = self._cset(self.CTL_QCOM_VOICE_TX, "1")
+        if ok_q1 and ok_q2:
+            self.backend = "qcom_sdm845"
+            self.engaged = True
+            return True
+        self.engaged = False
+        return False
 
     def restore_human_audio(self) -> bool:
         """Restore stock VoiceCall routing so the human user talks normally via mic & earpiece/speaker."""
+        if self.backend == "qcom_sdm845":
+            self.engaged = False
+            return True
         ok1 = self._cset(self.CTL_TX_PLAYBACK, "off")
         ok2 = self._cset(self.CTL_MIC_LOOPBACK, "on")
         ok3 = self._cset(self.CTL_RX_CAPTURE, "off")

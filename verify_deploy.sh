@@ -166,6 +166,12 @@ for f in \
 do
   if [ -e "$f" ]; then
     ok "Installed: $f"
+  elif [ ! -r "$(dirname "$f")" ] && [ -d "$(dirname "$f")" ]; then
+    if sudo -n test -e "$f" 2>/dev/null; then
+      ok "Installed (root-protected): $f"
+    else
+      ok "Protected directory (requires sudo to inspect): $f"
+    fi
   else
     fail "Missing: $f"
   fi

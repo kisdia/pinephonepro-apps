@@ -9,9 +9,16 @@ if [ -d "$HOME/.cargo/bin" ]; then
 fi
 
 # Share one Cargo target directory across all Rust apps so gtk4/libadwaita/serde
-# compile once instead of 10 separate times (saves ~45 min and prevents 4 GB RAM OOM).
+# compile once instead of 11 separate times (saves ~45 min and prevents RAM OOM).
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$REPO_DIR/.cargo-target}"
-export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-3}"
+if [ -z "${CARGO_BUILD_JOBS:-}" ]; then
+  _mem_kb=$(awk '/MemTotal/ {print $2}' /proc/meminfo 2>/dev/null || echo 4000000)
+  if [ "$_mem_kb" -ge 5000000 ]; then
+    export CARGO_BUILD_JOBS=4
+  else
+    export CARGO_BUILD_JOBS=3
+  fi
+fi
 
 SKIP_RUST=0
 for arg in "$@"; do

@@ -538,6 +538,7 @@ class PineDoctorWindow(Adw.ApplicationWindow):
         finally:
             self._suppress_sleep_toggle = False
 
+        supports_deep = "deep" in raw_mem
         for cls in ("pill-ok", "pill-info", "pill-warn"):
             self.sleep_mode_badge.remove_css_class(cls)
         if active_mode == "deep":
@@ -545,6 +546,12 @@ class PineDoctorWindow(Adw.ApplicationWindow):
             self.sleep_mode_badge.add_css_class("pill-ok")
             self.sleep_mode_desc.set_text(
                 f"Active: deep ({raw_mem}) · Persisted: {persisted_mode}. Low standby draw with brcmfmac teardown hook."
+            )
+        elif active_mode == "s2idle" and not supports_deep:
+            self.sleep_mode_badge.set_text("S2IDLE")
+            self.sleep_mode_badge.add_css_class("pill-ok")
+            self.sleep_mode_desc.set_text(
+                f"Active: s2idle ({raw_mem}). Native hardware low-power suspend on this device."
             )
         elif active_mode == "s2idle":
             self.sleep_mode_badge.set_text("S2IDLE")
@@ -558,7 +565,7 @@ class PineDoctorWindow(Adw.ApplicationWindow):
             self.sleep_mode_desc.set_text(f"Kernel mem_sleep: {raw_mem} · Persisted: {persisted_mode}.")
 
         can_toggle = not self._fix_busy
-        self.sleep_deep_btn.set_sensitive(can_toggle)
+        self.sleep_deep_btn.set_sensitive(can_toggle and supports_deep)
         self.sleep_s2idle_btn.set_sensitive(can_toggle)
 
     def _on_sleep_mode_toggled(self, btn: Gtk.ToggleButton, mode: str) -> None:

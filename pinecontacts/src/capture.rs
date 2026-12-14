@@ -29,7 +29,7 @@ pub struct ParsedContactDraft {
     pub source_label: String,
 }
 
-fn discover_rear_pw_node() -> Option<String> {
+fn discover_rear_pw_node() -> Option<(String, i64)> {
     let out = Command::new("/usr/bin/pw-dump")
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -39,7 +39,8 @@ fn discover_rear_pw_node() -> Option<String> {
         return None;
     }
     let arr: Value = serde_json::from_slice(&out.stdout).ok()?;
-    let mut fallback: Option<String> = None;
+    let mut rear_candidates: Vec<(u8, String, i64)> = Vec::new();
+    let mut fallback: Option<(String, i64)> = None;
     for obj in arr.as_array()? {
         if obj.get("type").and_then(|x| x.as_str()) != Some("PipeWire:Interface:Node") {
             continue;
@@ -55,8 +56,17 @@ fn discover_rear_pw_node() -> Option<String> {
             .and_then(|x| x.as_str())
             .unwrap_or("")
             .to_string();
+        if name.is_empty() {
+            continue;
+        }
         let desc = props
             .get("node.description")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let sensor = props
+            .get("device.product.name")
+            .or_else(|| props.get("node.nick"))
             .and_then(|x| x.as_str())
             .unwrap_or("")
             .to_ascii_lowercase();
@@ -65,14 +75,23 @@ fn discover_rear_pw_node() -> Option<String> {
             .and_then(|x| x.as_str())
             .unwrap_or("")
             .to_ascii_lowercase();
+        let rotation = props
+            .get("api.libcamera.rotation")
+            .and_then(|x| x.as_i64())
+            .unwrap_or(270);
         if loc == "back" || desc.contains("imx258") || name.to_ascii_lowercase().contains("imx258") {
-            return Some(name);
-        }
-        if fallback.is_none() && !name.is_empty() {
-            fallback = Some(name);
+            let prio = if sensor.contains("imx376") || sensor.contains("imx258") { 0 } else { 1 };
+            rear_candidates.push((prio, name, rotation));
+        } else if fallback.is_none() {
+            fallback = Some((name, rotation));
         }
     }
-    fallback
+    rear_candidates.sort_by_key(|c| c.0);
+    rear_candidates
+        .into_iter()
+        .next()
+        .map(|(_, n, r)| (n, r))
+        .or(fallback)
 }
 
 /// Capture a single JPEG frame from the PipeWire rear camera (`gst-launch-1.0`).
@@ -80,11 +99,12 @@ pub fn capture_camera_photo(out_path: &Path) -> Result<(), String> {
     if let Some(parent) = out_path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("Photo dir error: {e}"))?;
     }
-    let Some(node) = discover_rear_pw_node() else {
+    let Some((node, rotation)) = discover_rear_pw_node() else {
         return Err("No PipeWire camera detected".to_string());
     };
+    let flip = if rotation == 90 { "rotate-180" } else { "none" };
     let pipe = format!(
-        "pipewiresrc target-object=\"{node}\" num-buffers=12 ! videoconvert ! videoflip video-direction=180 ! jpegenc quality=88 ! multifilesink location=\"{}\" max-files=1",
+        "pipewiresrc target-object=\"{node}\" num-buffers=12 ! video/x-raw,width=1280,height=720 ! videoconvert ! videoflip method={flip} ! jpegenc quality=88 ! multifilesink location=\"{}\" max-files=1",
         out_path.display()
     );
     let status = Command::new("/usr/bin/gst-launch-1.0")

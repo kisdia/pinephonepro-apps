@@ -32,6 +32,8 @@ SHUTTER_SOUND_PATH = "/usr/share/sounds/freedesktop/stereo/camera-shutter.oga"
 
 REAR_RESOLUTIONS = ["1280x720", "1600x1200", "1920x1080", "2048x1536", "2104x1560", "4208x3120"]
 FRONT_RESOLUTIONS = ["1280x720", "1600x1200", "1920x1080", "2048x1536"]
+QCOM_HIGHRES_RESOLUTIONS = ["1280x720", "1600x1200", "1920x1080", "2048x1536", "2560x1440", "3200x2400", "3840x2160"]
+QCOM_MIDRES_RESOLUTIONS = ["1280x720", "1600x1200", "1920x1080", "2048x1536", "2560x1440", "2560x1600"]
 
 
 def resolution_label(res: str) -> str:
@@ -40,6 +42,12 @@ def resolution_label(res: str) -> str:
         return "4208×3120 (13MP Full)"
     if res == "2104x1560":
         return "2104×1560 (Native)"
+    if res == "3840x2160":
+        return "3840×2160 (4K)"
+    if res == "3200x2400":
+        return "3200×2400 (7.7MP)"
+    if res == "2560x1600":
+        return "2560×1600 (4MP)"
     return res.replace("x", "×")
 
 VALID_ORIENTATIONS = {"normal", "left-up", "right-up", "bottom-up"}
@@ -343,16 +351,27 @@ def _build_camera_info(
     rotation: int,
     node_id: Optional[int] = None,
 ) -> CameraInfo:
-    if location == "front" or "ov8858" in sensor.lower() or "36" in cam_path:
+    sensor_low = sensor.lower()
+    if location == "front" or "ov8858" in sensor_low or "imx371" in sensor_low or (
+        "36" in cam_path and location != "back"
+    ):
         facing = "front"
         label = "Front Camera"
-        resolutions = list(FRONT_RESOLUTIONS)
+        if "imx371" in sensor_low:
+            resolutions = list(QCOM_HIGHRES_RESOLUTIONS)
+        else:
+            resolutions = list(FRONT_RESOLUTIONS)
         has_flash = False
         has_focus = False
     else:
         facing = "rear"
         label = "Rear Camera"
-        resolutions = list(REAR_RESOLUTIONS)
+        if "imx519" in sensor_low:
+            resolutions = list(QCOM_HIGHRES_RESOLUTIONS)
+        elif "imx376" in sensor_low:
+            resolutions = list(QCOM_MIDRES_RESOLUTIONS)
+        else:
+            resolutions = list(REAR_RESOLUTIONS)
         has_flash = os.path.exists(FLASH_BRIGHTNESS_PATH)
         has_focus = FocusController.find_lens_subdev() is not None
 
@@ -440,8 +459,26 @@ def discover_cameras() -> list[CameraInfo]:
             finally:
                 mon.stop()
 
-    # Always order rear camera first
-    cameras.sort(key=lambda c: 0 if c.facing == "rear" else 1)
+    # Always order rear cameras first; on OnePlus 6 keep imx376 before imx519 for stable startup
+    def _cam_sort_key(c: CameraInfo) -> tuple[int, int, str]:
+        s = c.sensor.lower()
+        rear_rank = 0 if c.facing == "rear" else 1
+        sensor_rank = 0 if "imx376" in s else (1 if "imx258" in s else (2 if "imx519" in s else 3))
+        return (rear_rank, sensor_rank, c.node_name)
+
+    cameras.sort(key=_cam_sort_key)
+
+    # Disambiguate labels when a phone exposes multiple rear or front cameras (e.g. OnePlus 6)
+    rear_cams = [c for c in cameras if c.facing == "rear"]
+    if len(rear_cams) > 1:
+        for c in rear_cams:
+            if c.sensor and c.sensor.lower() != "camera":
+                c.label = f"Rear Camera ({c.sensor})"
+    front_cams = [c for c in cameras if c.facing == "front"]
+    if len(front_cams) > 1:
+        for c in front_cams:
+            if c.sensor and c.sensor.lower() != "camera":
+                c.label = f"Front Camera ({c.sensor})"
     return cameras
 
 
@@ -510,6 +547,10 @@ class FrontExposureHelper:
         """Disable libcamera's broken AE on ov8858 and push exposure/gain via PipeWire Props."""
         if cam.facing != "front" or not shutil.which("pw-cli"):
             return False
+        # Only needed for PinePhone Pro ov8858 whose RKISP1 IPA defaults to minimum exposure.
+        s = (cam.sensor or "").lower()
+        if s and "ov8858" not in s and s not in ("front", "camera"):
+            return False
         with self._lock:
             nid = self._resolve_node_id(cam)
             if nid is None:
@@ -527,6 +568,9 @@ class FrontExposureHelper:
     def step_from_luma(self, cam: CameraInfo, mean_luma: float, ev_bias: Optional[float] = None) -> bool:
         """Adjust ov8858 exposure/gain smoothly toward EV-adjusted target luma (0..255)."""
         if cam.facing != "front":
+            return False
+        s = (cam.sensor or "").lower()
+        if s and "ov8858" not in s and s not in ("front", "camera"):
             return False
         with self._lock:
             if ev_bias is not None:
@@ -593,6 +637,10 @@ class RearCameraController:
     def apply(self, cam: CameraInfo) -> bool:
         """Push current exposure and white balance Props onto the active rear camera node."""
         if cam.facing != "rear" or not shutil.which("pw-cli"):
+            return False
+        # Only PinePhone Pro RKISP1 imx258 exposes these PipeWire AE/AWB Props IDs.
+        s = (cam.sensor or "").lower()
+        if s and "imx258" not in s and s not in ("rear", "camera"):
             return False
         nid = _resolve_camera_node_id(cam)
         if nid is None:
@@ -705,22 +753,34 @@ class BatteryPowerMonitor:
 
 
 class FlashController:
-    """Safe controller for the PinePhone Pro white:flash LED."""
+    """Safe controller for the camera white:flash LED (supports binary and 0..255 LEDs)."""
 
     def __init__(self, path: str = FLASH_BRIGHTNESS_PATH) -> None:
         self.path = path
         self.available = os.path.exists(path) and os.access(path, os.W_OK)
+        self.max_brightness = self._read_max_brightness(path)
         self._lock = threading.Lock()
         self._is_on = False
         atexit.register(self.cleanup)
 
+    @staticmethod
+    def _read_max_brightness(brightness_path: str) -> int:
+        max_path = os.path.join(os.path.dirname(brightness_path), "max_brightness")
+        try:
+            with open(max_path, "r", encoding="utf-8") as fh:
+                val = int(fh.read().strip())
+                return max(1, val)
+        except (OSError, ValueError):
+            return 1
+
     def _write(self, value: int) -> bool:
         if not self.available:
             return False
+        clamped = max(0, min(self.max_brightness, int(value)))
         try:
             with open(self.path, "w", encoding="utf-8") as fh:
-                fh.write(f"{1 if value else 0}\n")
-            self._is_on = bool(value)
+                fh.write(f"{clamped}\n")
+            self._is_on = clamped > 0
             return True
         except OSError:
             return False
@@ -728,12 +788,13 @@ class FlashController:
     def set_torch(self, enabled: bool) -> bool:
         """Enable or disable continuous torch mode."""
         with self._lock:
-            return self._write(1 if enabled else 0)
+            torch_val = max(1, self.max_brightness // 2) if self.max_brightness > 1 else 1
+            return self._write(torch_val if enabled else 0)
 
     def strobe_on(self) -> bool:
         """Turn flash LED on for photo capture."""
         with self._lock:
-            return self._write(1)
+            return self._write(self.max_brightness)
 
     def strobe_off(self) -> bool:
         """Turn flash LED off after photo capture."""
@@ -751,7 +812,9 @@ class FlashController:
 
 
 class FocusController:
-    """VCM autofocus lens controller (dw9714) via V4L2 subdevice."""
+    """VCM autofocus lens controller (dw9714, lc898217xc, etc.) via V4L2 subdevice."""
+
+    KNOWN_LENS_PREFIXES = ("dw9714", "lc898217", "ak7375", "gt9764")
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -763,14 +826,14 @@ class FocusController:
         if self.subdev and shutil.which("v4l2-ctl"):
             self._probe_range()
 
-    @staticmethod
-    def find_lens_subdev() -> Optional[str]:
-        """Dynamically locate the dw9714 V4L2 subdevice path."""
+    @classmethod
+    def find_lens_subdev(cls) -> Optional[str]:
+        """Dynamically locate a supported VCM lens V4L2 subdevice path."""
         for name_file in sorted(glob.glob("/sys/class/video4linux/v4l-subdev*/name")):
             try:
                 with open(name_file, "r", encoding="utf-8") as fh:
-                    name = fh.read().strip()
-                if name.startswith("dw9714"):
+                    name = fh.read().strip().lower()
+                if name.startswith(cls.KNOWN_LENS_PREFIXES):
                     dev_name = os.path.basename(os.path.dirname(name_file))
                     dev_path = f"/dev/{dev_name}"
                     if os.path.exists(dev_path):

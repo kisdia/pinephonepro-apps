@@ -40,18 +40,44 @@ def _discover_pw_cameras() -> List[dict]:
             continue
         node_name = str(props.get("node.name") or "")
         desc = str(props.get("node.description") or node_name)
+        sensor = str(props.get("device.product.name") or props.get("node.nick") or "").lower()
         role = str(props.get("api.libcamera.location") or "").lower()
-        is_front = role == "front" or "ov8858" in desc.lower() or "ov8858" in node_name.lower() or "front" in desc.lower()
+        try:
+            rotation = int(props.get("api.libcamera.rotation") or 90)
+        except (TypeError, ValueError):
+            rotation = 90
+        is_front = (
+            role == "front"
+            or "ov8858" in desc.lower()
+            or "ov8858" in node_name.lower()
+            or "imx371" in sensor
+            or "front" in desc.lower()
+        )
+        if rotation == 90:
+            flip = "vertical-flip" if is_front else "rotate-180"
+        elif rotation == 270:
+            flip = "horizontal-flip" if is_front else "none"
+        else:
+            flip = "horizontal-flip" if is_front else "none"
+        base_lbl = "Front Camera" if is_front else "Rear Camera"
+        lbl = f"{base_lbl} ({sensor})" if sensor else base_lbl
         cams.append(
             {
                 "node_id": int(obj.get("id") or 0),
                 "target": node_name or str(obj.get("id")),
-                "label": "Front Camera" if is_front else "Rear Camera",
+                "label": lbl,
+                "sensor": sensor,
                 "is_front": is_front,
-                "flip": "vertical-flip" if is_front else "rotate-180",
+                "flip": flip,
             }
         )
-    cams.sort(key=lambda c: (c["is_front"], c["node_id"]))
+    cams.sort(
+        key=lambda c: (
+            c["is_front"],
+            0 if "imx376" in c["sensor"] else (1 if "imx258" in c["sensor"] else 2),
+            c["node_id"],
+        )
+    )
     return cams
 
 
@@ -159,7 +185,7 @@ class CameraCaptureDialog(Adw.Dialog):
             self._pipeline = pipe
             pipe.set_state(Gst.State.PLAYING)
 
-            if cam["is_front"] and cam["node_id"] > 0:
+            if cam["is_front"] and cam["node_id"] > 0 and ("ov8858" in cam.get("sensor", "") or not cam.get("sensor")):
                 self._nudge_front_ae(cam["node_id"])
                 self._ae_timer_id = GLib.timeout_add(900, lambda nid=cam["node_id"]: self._nudge_front_ae(nid))
         except Exception as exc:

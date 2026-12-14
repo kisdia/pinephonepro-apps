@@ -91,13 +91,15 @@ def select_sensor_ccm(
     sensor: Optional[str] = None,
     is_rear_imx258: Optional[bool] = None,
 ) -> Optional[np.ndarray]:
-    """Select the calibrated 3x3 CCM for either rear IMX258 or front OV8858."""
+    """Select the calibrated 3x3 CCM for PinePhone Pro sensors (IMX258 / OV8858) only."""
     if sensor:
         s = sensor.lower()
         if "ov8858" in s or s == "front":
             return OV8858_CCM
         if "imx258" in s or s == "rear":
             return IMX258_CCM
+        # Any other explicitly named sensor (e.g. OnePlus 6 imx519/imx376/imx371) uses native libcamera colors
+        return None
     if is_rear_imx258 is True:
         return IMX258_CCM
     if is_rear_imx258 is False:

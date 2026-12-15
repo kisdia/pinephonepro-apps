@@ -1,6 +1,6 @@
 # PinePhone Pro Apps
 
-Native, mobile-first GTK4 + Libadwaita applications tailored for the **PinePhone Pro** running Debian / Mobian / Armbian on Phosh (Wayland).
+Native, mobile-first GTK4 + Libadwaita applications tailored for the **PinePhone Pro** and **OnePlus 6 (`sdm845`, `oneplus` branch)** running Debian / Mobian / Armbian on Phosh (Wayland).
 
 ## Screenshots
 
@@ -220,6 +220,42 @@ git pull
 ```
 
 Then launch `PineCamera`, `PineNav`, `Nextcloud`, `Nextcloud Talk`, `VPN & Hotspot`, `PineTube`, `PineIDE`, `PineMail`, `PineCal`, `PineWhatsApp`, `PineBrowse`, `PineDoctor`, `Trip.com`, `PineFit`, `PineGuard`, `PineNews`, `PineNotes`, `PineTerm`, `PineShark`, `PineContacts`, `PineCall`, `PineStyle`, `PineDocs`, `PineClock`, `PineWeather`, `SHARDLINE`, or `PinePoint` from Phosh or via CLI (`pinecamera`, `pinenav`, `pinecloud`, `pinetalk`, `pinenet`, `pinetube`, `pineide`, `pinemail`, `pinecal`, `pinewhatsapp`, `pinebrowse`, `pinedoctor`, `pinetrip`, `pinefit`, `pineguard`, `pinenews`, `pinenotes`, `pineterm`, `pineshark`, `pinecontacts`, `pinecall`, `pinestyle`, `pinedocs`, `pineclock`, `pineweather`, `shardline`, `pinepoint`). See [`DEPLOYMENT.md`](DEPLOYMENT.md) for the full beginner walkthrough.
+
+---
+
+## OnePlus 6 (`sdm845` / `oneplus` Branch) Hardware Support & Kernel Notes
+
+The `oneplus` branch extends all 28 apps, `deploy.sh`, `install.sh`, and `PineDoctor` with automatic **Qualcomm Snapdragon 845 (`oneplus,enchilada`)** hardware detection while preserving full PinePhone Pro compatibility:
+
+### Hardware Adaptations Included
+- **Cameras, Autofocus & Flash (`pinecamera`, `pineguard`, `pinecontacts`, `pineide`)**:
+  - Dynamically discovers all 3 Qualcomm CAMSS `libcamera` sensors via PipeWire (`pw-dump`) with exact hardware-matched resolution profiles and flexible SoftISP caps (`width=[w-16,w],height=[h-8,h]` to accommodate 8-pixel SoftISP debayer border trimming):
+    - **Rear (`imx376`, default)**: `1280×720`, `1600×1200`, `1920×1080`, `2048×1536`, **`2584×1940` (5MP Native)** via direct `libcamerasrc` RGBA capture.
+    - **Rear (`imx519`, secondary)**: `1280×720`, `1600×1200`, `1920×1080`, `2320×1744` (4MP Native), `3840×2160` (4K UHD), **`4648×3496` (16MP Full)**.
+    - **Front (`imx371`)**: `1280×720`, `1600×1200`, `1920×1080`, `2048×1536`, `3200×2400`, `3840×2160`, **`4648×3496` (16MP Full)** via direct `libcamerasrc` RGBA capture.
+  - Detects the OnePlus 6 **`lc898217xc`** VCM autofocus actuator (`0..2047` range, scaled automatically across focus presets).
+  - Scales `/sys/class/leds/white:flash/brightness` against `max_brightness` (`255` on OnePlus 6 vs `1` on PinePhone Pro).
+  - Restricts PinePhone Pro RKISP1 CCM matrices and `ov8858`/`imx258` PipeWire AE/AWB overrides so they are not applied to Qualcomm sensors.
+- **Speaker Audio Fix on Kernel `6.12.117+` ([`patches/fix-oneplus6-audio.sh`](patches/fix-oneplus6-audio.sh))**:
+  - On Mobian's `linux-image-6.12-sdm845` (`6.12.117-1`), Qualcomm Q6AFE returns error `-22` (`DSP returned error[9]`) when enabling `SLIMBUS_1_TX` (Top Mic, `hw:0,3`) and `SLIMBUS_2_TX` (Headset Mic, `hw:0,5`), causing PipeWire's ALSA UCM prober to reject the entire `HiFi` profile and fall back to `Voice Call` (earpiece only).
+  - `patches/fix-oneplus6-audio.sh` (also wired into `deploy.sh` and `PineDoctor`) backs up `/usr/share/alsa/ucm2/OnePlus/enchilada/HiFi.conf` and restores a working `HiFi` profile with **Speaker (`hw:0,2`)**, **Headphones (`hw:0,4`)**, and **Bottom Microphone (`hw:0,1`)**.
+- **Diagnostics, Modem & Telephony (`pinedoctor`, `pinecall`, `deploy.sh`)**:
+  - `PineDoctor` auto-detects `bq27411-0` + `pmi8998-charger`, SDM845 CPU/GPU thermal zones, Adreno `5000000.gpu` devfreq, native `s2idle` PSCI/RPMh suspend, `ath10k_snoc` Wi-Fi / `btqca` Bluetooth, UFS `/dev/sda` I/O, and the integrated `qcom-soc` modem (`qrtr-ns`, `pd-mapper`, `rmtfs`, `tqftpserv`, `ModemManager`).
+  - `PineCall` supports Qualcomm SDM845 `VoiceMMode1` (`SLIMBUS_0_RX Voice Mixer VoiceMMode1` / `VoiceMMode1 Capture Mixer SLIMBUS_0_TX`) ALSA controls alongside PinePhone Pro RT5640.
+  - `deploy.sh` skips PinePhone Pro-only EG25-G USB modem rules, U-Boot config, and RK3399 thermal overrides on SDM845, and protects Qualcomm modem daemons in EarlyOOM.
+
+### `imx519` Rear Main Camera (MIPI C-PHY) Kernel Status & Upstream Patches
+On Mobian's stock `6.12.117-1` kernel, `imx376` (rear) and `imx371` (front) use **4-lane MIPI D-PHY** (`bus-type = <4>`) and stream cleanly at 30 fps, whereas the primary rear **`imx519`** sensor (`16-001a` on `msm_csiphy0`) uses **3-trio MIPI C-PHY** (`bus-type = <1>`, `data-lanes = <1 2 3>`, `link-frequencies = 500399375 Hz`) and currently delivers **0 frames** (only CSID/VFE reset interrupts fire; no frame-done DMA interrupts arrive).
+
+An active upstream/community patch set exists in **`codeberg.org/sdm845/linux`** (`sdm845-next`, updated Dec 13, 2026):
+1. **`b34eeba370`** (`media: i2c: Add imx519 image sensor driver`, branch `b4/downstream-cameras`):
+   - Rewritten `imx519.c` with an explicit `imx519_cphy_regs[]` register sequence (`CCS_R_CSI_SIGNALING_MODE = CSI_2_CPHY`, dual-PLL setup, `CCS_R_REQUESTED_LINK_RATE = 0x0ce40000`, and C-PHY vendor registers including `0x3e37`, `0x3e3b`, `0x3fbc`, `0x3c06=0x0048`, and 16-bit `0x3f78=0x0040`).
+   - Mobian's `6.12.117-1` `imx519.ko` still uses the older register table that writes 1-byte `0x3f78=0x00` (the D-PHY value).
+2. **`fb225e25de`** (`[PATCH v10] heads/b4/qcom-cphy`, branch `sdm845-next`):
+   - Full MIPI C-PHY configuration in `drivers/media/platform/qcom/camss/` (`camss-csid-gen2.c`, `camss-csid.c`, `camss-csid.h`, `camss-csiphy-3ph-1-0.c`, `camss-csiphy.c`, `camss-csiphy.h`, `camss.c`, `camss.h`) — including `CSID_PHY_SEL_CPHY`, `csiphy_get_lane_mask` `offset = 1` for C-PHY, `lane_regs_sdm845_3ph`, and C-PHY link-frequency calculation.
+3. **`4742099892`** (`arm64: dts: qcom: sdm845-oneplus: Camera bringup`):
+   - Adds `bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>` on `camera@1a`'s endpoint and fixes `rotation = <270>` (currently `90` in Mobian's DTB).
+   - When backporting `imx519.c` as an out-of-tree module against `linux-headers-6.12-sdm845`, inferring C-PHY when `num_lanes == 3` or `link_freq == 500399375` avoids needing to reflash the DTB/boot partition.
 
 ---
 

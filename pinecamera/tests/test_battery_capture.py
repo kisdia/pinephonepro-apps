@@ -533,5 +533,53 @@ class FocusControllerBindingTests(unittest.TestCase):
             self.assertFalse(fc.available)
 
 
+class ViewfinderAspectAndFilenameTests(unittest.TestCase):
+    def test_preview_resolution_matches_aspect_ratio(self) -> None:
+        self.assertEqual(CameraPipeline.preview_resolution_for("1280x720"), "1280x720")
+        self.assertEqual(CameraPipeline.preview_resolution_for("1920x1080"), "1280x720")
+        self.assertEqual(CameraPipeline.preview_resolution_for("3840x2160"), "1280x720")
+        self.assertEqual(CameraPipeline.preview_resolution_for("1600x1200"), "1024x768")
+        self.assertEqual(CameraPipeline.preview_resolution_for("2320x1744"), "1024x768")
+        self.assertEqual(CameraPipeline.preview_resolution_for("2584x1940"), "1024x768")
+        self.assertEqual(CameraPipeline.preview_resolution_for("4648x3496"), "1024x768")
+        self.assertEqual(CameraPipeline.preview_resolution_for("4208x3120"), "1024x768")
+
+    def test_camera_filename_tag_and_saved_photo_name(self) -> None:
+        cam_519 = CameraInfo(
+            node_name="pw_519",
+            camera_path="/base/camera@1a",
+            label="Rear (imx519)",
+            facing="rear",
+            sensor="imx519",
+            supported_resolutions=["1280x720", "4648x3496"],
+            default_resolution="1280x720",
+        )
+        cam_fallback = CameraInfo(
+            node_name="pw_front",
+            camera_path="/base/front",
+            label="Front",
+            facing="front",
+            sensor="",
+        )
+        self.assertEqual(CameraPipeline.camera_filename_tag(cam_519), "imx519")
+        self.assertEqual(CameraPipeline.camera_filename_tag(cam_fallback), "front")
+
+        pipe = CameraPipeline(
+            flash=mock.MagicMock(available=False),
+            focus=mock.MagicMock(available=False),
+            battery=BatteryPowerMonitor(power_supply_dir="/nonexistent"),
+        )
+        pipe.camera = cam_519
+        pipe.resolution = "1280x720"
+        pipe.preview_resolution = "1280x720"
+        pipe.color_calibration = False
+        frame = (bytes(64 * 48 * 3), 64, 48, 1.0)
+        with tempfile.TemporaryDirectory() as tmpd:
+            with mock.patch.object(pipe, "get_latest_frame", return_value=frame):
+                out_path = pipe.capture_photo(output_dir=tmpd)
+            fname = os.path.basename(out_path)
+            self.assertRegex(fname, r"^IMG_\d{8}_\d{6}_imx519\.jpg$")
+
+
 if __name__ == "__main__":
     unittest.main()

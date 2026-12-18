@@ -270,7 +270,7 @@ class CameraWindow(Adw.ApplicationWindow):
         self.shutter_sound_enabled = True
         self.mic_enabled = True
         self.mirror_saved_front = False
-        self.content_fit_cover = True
+        self.content_fit_cover = False
         self._config = load_camera_config()
         self.storage_location = self._config.get("storage", "internal")
         self._updating_storage_ui = False
@@ -358,7 +358,7 @@ class CameraWindow(Adw.ApplicationWindow):
         vf_overlay.set_hexpand(True)
 
         self.picture = Gtk.Picture()
-        self.picture.set_content_fit(Gtk.ContentFit.COVER)
+        self.picture.set_content_fit(Gtk.ContentFit.CONTAIN)
         self.picture.set_can_shrink(True)
         self.picture.set_vexpand(True)
         self.picture.set_hexpand(True)
@@ -1029,8 +1029,8 @@ class CameraWindow(Adw.ApplicationWindow):
             return True
         now = time.monotonic()
         if (
-            now - self.pipeline._preview_started_at > 2.8
-            and now - self.pipeline._last_frame_monotonic > 2.8
+            now - self.pipeline._preview_started_at > 4.5
+            and now - self.pipeline._last_frame_monotonic > 4.5
             and self._watchdog_recoveries < 3
         ):
             self._watchdog_recoveries += 1

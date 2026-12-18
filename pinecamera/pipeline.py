@@ -212,9 +212,32 @@ class CameraPipeline:
         self._last_frame_monotonic = time.monotonic()
 
     @staticmethod
-    def preview_resolution_for(_still_res: str) -> str:
-        """Keep the live viewfinder on the fast, stable 1280x720 PipeWire stream."""
+    def preview_resolution_for(still_res: str) -> str:
+        """Match live viewfinder aspect ratio to the selected still resolution.
+
+        Uses fast 1024x768 (4:3) for 4:3 stills so full-sensor FOV matches
+        4:3 high-resolution captures (e.g. 4648x3496, 2584x1940, 2320x1744)
+        without 16:9 sensor cropping, and 1280x720 for 16:9 stills.
+        """
+        try:
+            w_s, h_s = still_res.lower().split("x", 1)
+            w, h = int(w_s), int(h_s)
+            if w > 0 and h > 0 and (w / h) < 1.55:
+                return "1024x768"
+        except (ValueError, AttributeError):
+            pass
         return "1280x720"
+
+    @staticmethod
+    def camera_filename_tag(camera: Optional[CameraInfo]) -> str:
+        """Return a clean filesystem-safe camera tag (e.g. imx519, imx376, imx371)."""
+        raw = ""
+        if camera is not None:
+            raw = (camera.sensor or "").strip().lower()
+            if not raw or raw in ("camera", "unknown"):
+                raw = (camera.facing or "").strip().lower()
+        tag = "".join(ch if (ch.isalnum() or ch in ("-", "_")) else "-" for ch in raw).strip("-_")
+        return tag or "cam"
 
     @staticmethod
     def _is_qcom_softisp_sensor(camera: Optional[CameraInfo]) -> bool:
@@ -271,11 +294,14 @@ class CameraPipeline:
             top, bottom, left, right = self._compute_crop_margins(out_w, out_h, self.zoom)
 
             src_caps = self._src_caps_for(camera, w, h)
-            rate_caps = self._src_caps_for(camera, w, h, fps=fps)
+            rate_stage = ""
+            if not self._is_qcom_softisp_sensor(camera):
+                rate_caps = self._src_caps_for(camera, w, h, fps=fps)
+                rate_stage = f"videorate drop-only=true ! {rate_caps} ! "
             pipe_desc = (
                 f'pipewiresrc target-object="{camera.node_name}" do-timestamp=true name=src ! '
                 f'{src_caps} ! '
-                f'videorate drop-only=true ! {rate_caps} ! '
+                f'{rate_stage}'
                 f'videobalance name=bal brightness={self.brightness:.3f} contrast={self.contrast:.3f} saturation={self.saturation:.3f} hue={self.hue:.3f} ! '
                 f'videoflip name=flip method={flip_method} ! '
                 f'videocrop name=crop top={top} bottom={bottom} left={left} right={right} ! '
@@ -352,13 +378,14 @@ class CameraPipeline:
         resolution: str,
         on_done: Optional[Callable[[Optional[Exception]], None]] = None,
     ) -> None:
-        """Update still capture resolution without tearing down the live viewfinder."""
+        """Update still capture resolution; restart preview only when aspect ratio changes."""
         if resolution in camera.supported_resolutions:
             self.resolution = resolution
         else:
             self.resolution = camera.default_resolution
 
-        if self._pipeline is None or self.camera != camera:
+        target_preview = self.preview_resolution_for(self.resolution)
+        if self._pipeline is None or self.camera != camera or target_preview != self.preview_resolution:
             self.start_preview_async(camera, resolution=self.resolution, on_done=on_done)
             return
 
@@ -1140,7 +1167,7 @@ sys.exit(0 if saved > 0 else 2)
             if self._closing.is_set():
                 return None
             self._stop_locked()
-            time.sleep(0.18)
+            time.sleep(0.30 if self._is_qcom_softisp_sensor(cam) else 0.18)
             w, h = map(int, self.resolution.split("x"))
             flip_method = self.get_effective_flip_method(cam)
             low_batt = self.battery.is_low_power_battery()
@@ -1377,7 +1404,7 @@ sys.exit(0 if saved > 0 else 2)
                         self.last_capture_note = f"{w}×{h}"
             finally:
                 _release_strobe()
-                time.sleep(0.18)
+                time.sleep(0.45 if self._is_qcom_softisp_sensor(cam) else 0.18)
                 gc.collect()
 
         # Restore live preview outside self._lock so GTK main thread can acquire self._lock cleanly
@@ -1461,7 +1488,8 @@ sys.exit(0 if saved > 0 else 2)
             img = mirrored_img
 
         now = datetime.now()
-        base = now.strftime("IMG_%Y%m%d_%H%M%S")
+        cam_tag = self.camera_filename_tag(cam)
+        base = f'{now.strftime("IMG_%Y%m%d_%H%M%S")}_{cam_tag}'
         out_path = os.path.join(output_dir, f"{base}.jpg")
         idx = 1
         while os.path.exists(out_path):
@@ -1655,7 +1683,8 @@ sys.exit(0 if saved > 0 else 2)
             os.makedirs(output_dir, exist_ok=True)
 
             now = datetime.now()
-            base = now.strftime("VID_%Y%m%d_%H%M%S")
+            cam_tag = self.camera_filename_tag(self.camera)
+            base = f'{now.strftime("VID_%Y%m%d_%H%M%S")}_{cam_tag}'
             out_path = os.path.join(output_dir, f"{base}.mp4")
             idx = 1
             while os.path.exists(out_path):

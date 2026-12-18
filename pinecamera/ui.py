@@ -904,6 +904,18 @@ class CameraWindow(Adw.ApplicationWindow):
             self.flash_mode = "off"
             self._update_flash_button()
 
+        self.focus.bind_for_camera(cam)
+        if self.focus.available:
+            step = max(1, (self.focus.max_val - self.focus.min_val) // 128)
+            self._suppress_focus_signal = True
+            self.focus_scale.set_range(self.focus.min_val, self.focus.max_val)
+            self.focus_scale.set_increments(step, step * 4)
+            cur_focus = self.focus.get_focus()
+            self.focus_scale.set_value(
+                cur_focus if cur_focus is not None else self.focus.default_val
+            )
+            self._suppress_focus_signal = False
+
         self.flash_btn.set_sensitive(cam.has_flash)
         self.focus_mode_row.set_visible(cam.has_focus and self.focus.available)
         self.focus_row.set_visible(cam.has_focus and self.focus.available)
@@ -1162,7 +1174,11 @@ class CameraWindow(Adw.ApplicationWindow):
             key, label = self._focus_mode_choices[idx]
             self.pipeline.set_focus_mode(key)
             preset = FOCUS_MODE_PRESETS.get(key, FOCUS_MODE_PRESETS["auto"])
-            init_pos = int(preset["init_pos"])
+            span_scale = max(1.0, float(self.focus.max_val - self.focus.min_val) / 1023.0)
+            init_pos = max(
+                self.focus.min_val,
+                min(self.focus.max_val, int(round(int(preset["init_pos"]) * span_scale))),
+            )
             self._suppress_focus_signal = True
             self.focus_scale.set_value(init_pos)
             self._suppress_focus_signal = False

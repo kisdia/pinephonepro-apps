@@ -374,7 +374,7 @@ def _build_camera_info(
         else:
             resolutions = list(REAR_RESOLUTIONS)
         has_flash = os.path.exists(FLASH_BRIGHTNESS_PATH)
-        has_focus = FocusController.find_lens_subdev() is not None
+        has_focus = FocusController.find_lens_subdev_for_sensor(sensor_low) is not None
 
     return CameraInfo(
         node_name=node_name,
@@ -827,21 +827,83 @@ class FocusController:
         if self.subdev and shutil.which("v4l2-ctl"):
             self._probe_range()
 
+    @staticmethod
+    def _subdev_has_focus_ctrl(dev_path: str) -> bool:
+        """Check whether a V4L2 subdevice exposes V4L2_CID_FOCUS_ABSOLUTE."""
+        if not os.path.exists(dev_path) or not shutil.which("v4l2-ctl"):
+            return False
+        try:
+            res = subprocess.run(
+                ["v4l2-ctl", "-d", dev_path, "--list-ctrls"],
+                capture_output=True,
+                text=True,
+                timeout=1.5,
+                check=False,
+            )
+            return "focus_absolute" in res.stdout
+        except Exception:
+            return False
+
     @classmethod
-    def find_lens_subdev(cls) -> Optional[str]:
-        """Dynamically locate a supported VCM lens V4L2 subdevice path."""
+    def find_lens_subdev_for_sensor(cls, sensor: Optional[str] = None) -> Optional[str]:
+        """Locate the VCM/focus V4L2 subdevice matching a specific camera sensor.
+
+        Supports both standalone VCM lens subdevices (dw9714, lc898217xc, etc.)
+        and sensor subdevices that expose V4L2_CID_FOCUS_ABSOLUTE directly
+        (e.g. OnePlus 6 patched imx519 16-001a with ancillary LC898217XC VCM).
+        """
+        sensor_low = (sensor or "").strip().lower()
+        entries: list[tuple[str, str]] = []
         for name_file in sorted(glob.glob("/sys/class/video4linux/v4l-subdev*/name")):
             try:
                 with open(name_file, "r", encoding="utf-8") as fh:
                     name = fh.read().strip().lower()
-                if name.startswith(cls.KNOWN_LENS_PREFIXES):
-                    dev_name = os.path.basename(os.path.dirname(name_file))
-                    dev_path = f"/dev/{dev_name}"
-                    if os.path.exists(dev_path):
-                        return dev_path
+                dev_name = os.path.basename(os.path.dirname(name_file))
+                dev_path = f"/dev/{dev_name}"
+                if os.path.exists(dev_path):
+                    entries.append((name, dev_path))
             except OSError:
                 continue
+
+        # 1. If a specific sensor is requested, prefer its own subdev when it exposes focus_absolute
+        if sensor_low:
+            for name, dev_path in entries:
+                if name.startswith(sensor_low) and cls._subdev_has_focus_ctrl(dev_path):
+                    return dev_path
+            # On OnePlus 6, lc898217xc 17-0074 belongs exclusively to secondary rear imx376;
+            # never bind it to imx519 or front sensors.
+            if "imx519" in sensor_low or "imx371" in sensor_low or "ov8858" in sensor_low:
+                return None
+
+        # 2. Fall back to a standalone VCM lens subdevice (dw9714, lc898217xc, etc.)
+        for name, dev_path in entries:
+            if name.startswith(cls.KNOWN_LENS_PREFIXES):
+                return dev_path
         return None
+
+    @classmethod
+    def find_lens_subdev(cls) -> Optional[str]:
+        """Dynamically locate a supported VCM lens V4L2 subdevice path."""
+        return cls.find_lens_subdev_for_sensor(None)
+
+    def bind_for_camera(self, camera: Optional[CameraInfo]) -> bool:
+        """Re-bind the focus controller to the lens subdev for the active camera."""
+        if camera is not None and camera.facing == "front":
+            new_subdev = None
+        else:
+            sensor = camera.sensor if camera is not None else None
+            new_subdev = self.find_lens_subdev_for_sensor(sensor)
+        with self._lock:
+            if new_subdev == self.subdev and (self.available or new_subdev is None):
+                return self.available
+            self.subdev = new_subdev
+            self.min_val = 0
+            self.max_val = 1023
+            self.default_val = 0
+            self.available = False
+        if self.subdev and shutil.which("v4l2-ctl"):
+            self._probe_range()
+        return self.available
 
     def _probe_range(self) -> None:
         if not self.subdev:

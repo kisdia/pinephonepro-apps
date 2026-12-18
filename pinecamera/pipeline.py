@@ -981,11 +981,11 @@ sys.exit(0 if saved > 0 else 2)
         cam_path: str,
         width: int,
         height: int,
-        min_warmup: int = 3,
-        max_warmup: int = 10,
-        keep: int = 1,
-        first_frame_timeout: float = 4.5,
-        total_timeout: float = 12.0,
+        min_warmup: int = 6,
+        max_warmup: int = 14,
+        keep: int = 2,
+        first_frame_timeout: float = 5.0,
+        total_timeout: float = 15.0,
     ) -> list[np.ndarray]:
         """Capture native full-resolution RGBA frames via isolated libcamerasrc subprocess (SoftISP)."""
         w_min = max(160, width - 16)
@@ -1011,6 +1011,8 @@ t0 = time.monotonic()
 deadline = t0 + total_to
 got = 0
 saved = 0
+prev_luma = None
+converged = False
 meta = {"width": w_max, "height": h_max, "stride": w_max * 4, "saved": 0}
 while saved < keep:
     now = time.monotonic()
@@ -1029,12 +1031,26 @@ while saved < keep:
         if got == 0:
             vi = GstVideo.VideoInfo.new_from_caps(smp.get_caps())
             if vi:
-                meta["width"] = int(vi.width)
-                meta["height"] = int(vi.height)
-                meta["stride"] = int(vi.stride[0]) if vi.stride else int(vi.width) * 4
+                rw = int(vi.width)
+                rh = int(vi.height)
+                meta["width"] = rw
+                meta["height"] = rh
+                vi_stride = int(vi.stride[0]) if vi.stride else rw * 4
+                buf_stride = (len(mi.data) // rh) if rh > 0 else rw * 4
+                meta["stride"] = buf_stride if (buf_stride >= rw * 4 and buf_stride < vi_stride) else vi_stride
         got += 1
-        if got < min_wu and got < max_wu:
-            continue
+        # Sample coarse luma across RGB bytes so SoftISP AE settles before saving
+        sample = mi.data[0:len(mi.data):4093]
+        luma = (sum(sample) / len(sample)) if sample else 0.0
+        if not converged:
+            settled = (got >= min_wu and luma >= 20.0 and prev_luma is not None and abs(luma - prev_luma) < 6.0)
+            if settled or got >= max_wu:
+                converged = True
+            prev_luma = luma
+            if not converged:
+                continue
+        else:
+            prev_luma = luma
         with open(f"{out_dir}/f{saved}.rgba", "wb") as f:
             f.write(mi.data)
         saved += 1
@@ -1117,7 +1133,7 @@ sys.exit(0 if saved > 0 else 2)
         )
         use_qcom_libcamera_rgba = (
             self._is_qcom_softisp_sensor(cam)
-            and self.resolution in ("2320x1744", "2584x1940", "4648x3496")
+            and self.resolution in ("2320x1744", "2584x1940", "3840x2160", "4648x3496")
             and bool(cam.camera_path)
         )
         with self._lock:
@@ -1148,15 +1164,26 @@ sys.exit(0 if saved > 0 else 2)
                         cam.camera_path,
                         w,
                         h,
-                        min_warmup=4,
-                        max_warmup=10,
-                        keep=1,
-                        first_frame_timeout=4.5,
-                        total_timeout=12.0,
+                        min_warmup=6,
+                        max_warmup=14,
+                        keep=2,
+                        first_frame_timeout=5.0,
+                        total_timeout=15.0,
                     )
                     _release_strobe()
                     if frames:
-                        raw_rgb = frames[-1]
+                        if len(frames) > 1:
+                            # Pick the sharpest frame (center crop) to reject handshake blur at 10fps
+                            def _center_sharpness(arr: np.ndarray) -> float:
+                                fh, fw = arr.shape[:2]
+                                y0, y1 = fh // 4, (3 * fh) // 4
+                                x0, x1 = fw // 4, (3 * fw) // 4
+                                patch = arr[y0:y1:2, x0:x1:2]
+                                return self._compute_focus_score(patch)
+
+                            raw_rgb = max(frames, key=_center_sharpness)
+                        else:
+                            raw_rgb = frames[-1]
                         del frames
                         proc_rgb = self._apply_flip_crop_balance(
                             raw_rgb,

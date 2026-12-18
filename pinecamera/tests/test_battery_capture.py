@@ -463,5 +463,75 @@ class SavedOrientationTests(unittest.TestCase):
             self.assertEqual((p_miss, v_miss, using_miss), (PICTURES_DIR, VIDEOS_DIR, False))
 
 
+class FocusControllerBindingTests(unittest.TestCase):
+    def test_bind_for_camera_separates_imx519_imx376_and_front(self) -> None:
+        from pinecamera.hardware import FocusController
+
+        fake_names = {
+            "/sys/class/video4linux/v4l-subdev19/name": "imx519 16-001a\n",
+            "/sys/class/video4linux/v4l-subdev21/name": "lc898217xc 17-0074\n",
+        }
+
+        def _fake_open(path, *args, **kwargs):
+            if path in fake_names:
+                return mock.mock_open(read_data=fake_names[path])()
+            raise OSError(path)
+
+        def _fake_exists(path: str) -> bool:
+            return path in ("/dev/v4l-subdev19", "/dev/v4l-subdev21")
+
+        def _fake_run(cmd, *args, **kwargs):
+            dev = cmd[2] if len(cmd) > 2 else ""
+            if dev == "/dev/v4l-subdev19":
+                out = "focus_absolute 0x009a090a (int) : min=0 max=1023 step=1 default=256 value=256\n"
+            elif dev == "/dev/v4l-subdev21":
+                out = "focus_absolute 0x009a090a (int) : min=0 max=2047 step=1 default=0 value=0\n"
+            else:
+                out = ""
+            return mock.Mock(returncode=0, stdout=out)
+
+        cam_519 = CameraInfo(
+            node_name="pw_519",
+            camera_path="/base/camera@1a",
+            label="Rear (imx519)",
+            facing="rear",
+            sensor="imx519",
+        )
+        cam_376 = CameraInfo(
+            node_name="pw_376",
+            camera_path="/base/camera@10",
+            label="Rear (imx376)",
+            facing="rear",
+            sensor="imx376",
+        )
+        cam_front = CameraInfo(
+            node_name="pw_371",
+            camera_path="/base/front",
+            label="Front",
+            facing="front",
+            sensor="imx371",
+        )
+
+        with (
+            mock.patch("glob.glob", return_value=list(fake_names.keys())),
+            mock.patch("builtins.open", side_effect=_fake_open),
+            mock.patch("os.path.exists", side_effect=_fake_exists),
+            mock.patch("shutil.which", return_value="/usr/bin/v4l2-ctl"),
+            mock.patch("subprocess.run", side_effect=_fake_run),
+        ):
+            fc = FocusController()
+            self.assertTrue(fc.bind_for_camera(cam_519))
+            self.assertEqual(fc.subdev, "/dev/v4l-subdev19")
+            self.assertEqual((fc.min_val, fc.max_val, fc.default_val), (0, 1023, 256))
+
+            self.assertTrue(fc.bind_for_camera(cam_376))
+            self.assertEqual(fc.subdev, "/dev/v4l-subdev21")
+            self.assertEqual((fc.min_val, fc.max_val, fc.default_val), (0, 2047, 0))
+
+            self.assertFalse(fc.bind_for_camera(cam_front))
+            self.assertIsNone(fc.subdev)
+            self.assertFalse(fc.available)
+
+
 if __name__ == "__main__":
     unittest.main()

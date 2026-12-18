@@ -137,6 +137,12 @@ class CameraPipeline:
         self._op_gen: int = 0
         self._closing = threading.Event()
         self._pipeline: Optional[Gst.Pipeline] = None
+        self._qb_src_pipeline: Optional[Gst.Pipeline] = None
+        self._qb_thread: Optional[threading.Thread] = None
+        self._qb_stop = threading.Event()
+        self._qb_wb_gains: Optional[tuple[float, float]] = None
+        self._qb_raw_req: Optional[threading.Event] = None
+        self._qb_raw_frame: Optional[np.ndarray] = None
         self._bus_watch_id: Optional[int] = None
         self._crop_elem: Optional[Gst.Element] = None
         self._bal_elem: Optional[Gst.Element] = None
@@ -263,10 +269,107 @@ class CameraPipeline:
     def _sensor_orientation_videoflip(camera: CameraInfo) -> str:
         """Return GStreamer videoflip method equivalent to PipeWire's image-orientation tag."""
         return {
-            90: "clockwise",
+            270: "clockwise",
+            90: "counterclockwise",
             180: "rotate-180",
-            270: "counterclockwise",
-        }.get(int(camera.sensor_rotation), "none")
+        }.get(int(camera.sensor_rotation) % 360, "none")
+
+    _QB_U8_NORM = np.arange(256, dtype=np.float32) / 255.0
+    _QB_TO_LIN = np.power(_QB_U8_NORM, 2.2).astype(np.float32)
+
+    @classmethod
+    def _build_linear_gain_lut(cls, gain_lin: float, gamma: float = 2.2) -> np.ndarray:
+        """Build a 256-entry uint8 LUT applying a linear gain in gamma-encoded sRGB space."""
+        lin = np.power(cls._QB_U8_NORM, gamma) * float(gain_lin)
+        return np.clip(np.power(np.clip(lin, 0.0, 1.0), 1.0 / gamma) * 255.0 + 0.5, 0, 255).astype(np.uint8)
+
+    @classmethod
+    def _estimate_imx371_wb_gains(
+        cls,
+        r_raw: np.ndarray,
+        g_raw: np.ndarray,
+        b_raw: np.ndarray,
+        prev_gains: Optional[tuple[float, float]] = None,
+        alpha: float = 0.25,
+    ) -> tuple[float, float]:
+        """Estimate smooth linear-domain R/B white-balance gains from bright non-clipped pixels."""
+        r_lin = cls._QB_TO_LIN[r_raw[::4, ::4]]
+        g_lin = cls._QB_TO_LIN[g_raw[::4, ::4]]
+        b_lin = cls._QB_TO_LIN[b_raw[::4, ::4]]
+        luma = 0.299 * r_lin + 0.587 * g_lin + 0.114 * b_lin
+        lo = float(np.percentile(luma, 60))
+        mask = (luma >= max(lo, 0.01)) & (luma < 0.95)
+        if int(mask.sum()) < 64:
+            mask = np.ones_like(luma, dtype=bool)
+        rm = float(r_lin[mask].mean())
+        gm = float(g_lin[mask].mean())
+        bm = float(b_lin[mask].mean())
+        g_r = float(np.clip(gm / max(rm, 1e-4), 0.7, 3.0))
+        g_b = float(np.clip(gm / max(bm, 1e-4), 0.7, 3.0))
+        if prev_gains is not None:
+            g_r = prev_gains[0] * (1.0 - alpha) + g_r * alpha
+            g_b = prev_gains[1] * (1.0 - alpha) + g_b * alpha
+        return g_r, g_b
+
+    @classmethod
+    def _decode_imx371_quad_bayer_preview(
+        cls,
+        frame_arr: np.ndarray,
+        *,
+        is_bgr: bool = True,
+        prev_gains: Optional[tuple[float, float]] = None,
+    ) -> tuple[np.ndarray, tuple[float, float]]:
+        """Extract true-color 1160x872 RGB preview from DebayerCpu's Quad-Bayer imx371 output.
+
+        OnePlus 6's imx371 outputs 2x2 Quad-Bayer (RRGG/RRGG/GGBB/GGBB) while declaring
+        SRGGB10. libcamera DebayerCpu demosaics it as 1x1 RGGB (producing monochrome output),
+        but preserves every raw site unmixed in its matching passthrough channel:
+        even-even positions in the Red channel carry pure R (0,0), Gr (0,2), Gb (2,0), B (2,2).
+        """
+        r_ch = 2 if is_bgr else 0
+        h, w = frame_arr.shape[:2]
+        out_h = min(872, h // 4)
+        out_w = min(1160, w // 4)
+        eh = out_h * 4
+        ew = out_w * 4
+        r_raw = frame_arr[0:eh:4, 0:ew:4, r_ch]
+        g_raw = (
+            (frame_arr[0:eh:4, 2:ew:4, r_ch].astype(np.uint16) + frame_arr[2:eh:4, 0:ew:4, r_ch].astype(np.uint16))
+            >> 1
+        ).astype(np.uint8)
+        b_raw = frame_arr[2:eh:4, 2:ew:4, r_ch]
+        g_r, g_b = cls._estimate_imx371_wb_gains(r_raw, g_raw, b_raw, prev_gains=prev_gains)
+        lut_r = cls._build_linear_gain_lut(g_r)
+        lut_b = cls._build_linear_gain_lut(g_b)
+        rgb = np.empty((out_h, out_w, 3), dtype=np.uint8)
+        rgb[:, :, 0] = lut_r[r_raw]
+        rgb[:, :, 1] = g_raw
+        rgb[:, :, 2] = lut_b[b_raw]
+        return rgb, (g_r, g_b)
+
+    @classmethod
+    def _decode_imx371_quad_bayer_still(cls, frame_arr: np.ndarray, *, is_bgr: bool = False) -> np.ndarray:
+        """Decode full 4648x3496 imx371 Quad-Bayer output into a 2324x1748 true-color RGB still."""
+        r_ch = 2 if is_bgr else 0
+        b_ch = 0 if is_bgr else 2
+        h = (frame_arr.shape[0] // 4) * 4
+        w = (frame_arr.shape[1] // 4) * 4
+        cropped = frame_arr[:h, :w]
+        # Average the two matched passthrough Bayer planes (R@(0,0) and B@(1,1)) to cut read noise
+        bayer_rggb = (
+            (cropped[0::2, 0::2, r_ch].astype(np.uint16) + cropped[1::2, 1::2, b_ch].astype(np.uint16)) >> 1
+        ).astype(np.uint8)
+        dem = cv2.cvtColor(bayer_rggb, cv2.COLOR_BayerBG2RGB)
+        g_r, g_b = cls._estimate_imx371_wb_gains(dem[:, :, 0], dem[:, :, 1], dem[:, :, 2])
+        lut_r = cls._build_linear_gain_lut(g_r)
+        lut_b = cls._build_linear_gain_lut(g_b)
+        out = np.empty_like(dem)
+        out[:, :, 0] = lut_r[dem[:, :, 0]]
+        out[:, :, 1] = dem[:, :, 1]
+        out[:, :, 2] = lut_b[dem[:, :, 2]]
+        hsv = cv2.cvtColor(out, cv2.COLOR_RGB2HSV)
+        hsv[:, :, 1] = np.clip(hsv[:, :, 1].astype(np.float32) * 1.12, 0, 255).astype(np.uint8)
+        return np.ascontiguousarray(cv2.cvtColor(hsv, cv2.COLOR_HSV2RGB))
 
     @classmethod
     def _src_caps_for(
@@ -309,17 +412,16 @@ class CameraPipeline:
                 self.device_orientation = device_orientation
 
             if self._uses_fullsensor_libcamera_preview(camera):
-                self.preview_resolution = "960x720"
-                w, h = 960, 720
+                self.preview_resolution = "1160x872"
+                w, h = 1160, 872
                 flip_method = self.get_effective_flip_method(camera)
                 out_w, out_h = self._oriented_dimensions(camera, w, h)
                 top, bottom, left, right = self._compute_crop_margins(out_w, out_h, self.zoom)
                 orient_flip = self._sensor_orientation_videoflip(camera)
                 orient_stage = f"videoflip method={orient_flip} ! " if orient_flip != "none" else ""
                 pipe_desc = (
-                    f'libcamerasrc camera-name="{camera.camera_path}" name=src ! '
-                    f'video/x-raw,format=RGBA,width=[4640,4656],height=[3488,3496] ! '
-                    f'videoscale method=0 ! video/x-raw,format=RGBA,width={w},height={h} ! '
+                    f'appsrc name=qbsrc is-live=true format=time do-timestamp=true block=false max-bytes=9000000 '
+                    f'caps="video/x-raw,format=RGB,width={w},height={h},framerate=10/1" ! '
                     f'videobalance name=bal brightness={self.brightness:.3f} contrast={self.contrast:.3f} saturation={self.saturation:.3f} hue={self.hue:.3f} ! '
                     f'videoflip name=flip method={flip_method} ! '
                     f'videocrop name=crop top={top} bottom={bottom} left={left} right={right} ! '
@@ -327,7 +429,9 @@ class CameraPipeline:
                     f'videoconvert ! '
                     f'gtk4paintablesink name=sink sync=false qos=false enable-last-sample=true'
                 )
+                qb_cam_path: Optional[str] = camera.camera_path
             else:
+                qb_cam_path = None
                 self.preview_resolution = self.preview_resolution_for(self.resolution)
                 w, h = map(int, self.preview_resolution.split("x"))
                 fps = self.battery.recommended_preview_fps()
@@ -355,7 +459,7 @@ class CameraPipeline:
             self._last_frame_monotonic = time.monotonic()
             self._preview_started_at = self._last_frame_monotonic
             self._stream_image_orientation = None
-            self._launch_pipeline(pipe_desc)
+            self._launch_pipeline(pipe_desc, qb_camera_path=qb_cam_path)
 
     def start_preview_async(
         self,
@@ -427,7 +531,7 @@ class CameraPipeline:
             self.resolution = camera.default_resolution
 
         target_preview = (
-            "960x720"
+            "1160x872"
             if self._uses_fullsensor_libcamera_preview(camera)
             else self.preview_resolution_for(self.resolution)
         )
@@ -438,7 +542,106 @@ class CameraPipeline:
         if on_done:
             on_done(None)
 
-    def _launch_pipeline(self, pipe_desc: str, async_play: bool = True) -> None:
+    def _start_quad_bayer_bridge_locked(
+        self,
+        camera_path: str,
+        owner_pipe: Gst.Pipeline,
+        launched_gen: int,
+    ) -> None:
+        """Start libcamerasrc -> Quad-Bayer color decoder -> appsrc feeder for imx371."""
+        qbsrc = owner_pipe.get_by_name("qbsrc")
+        if qbsrc is None:
+            return
+        src_desc = (
+            f'libcamerasrc camera-name="{camera_path}" name=libsrc ! '
+            f'video/x-raw,format=BGR,width=[4640,4656],height=[3488,3496] ! '
+            f'appsink name=qbsink max-buffers=1 drop=true sync=false'
+        )
+        src_pipe = Gst.parse_launch(src_desc)
+        qbsink = src_pipe.get_by_name("qbsink")
+        src_bus = src_pipe.get_bus()
+        stop_ev = threading.Event()
+        self._qb_stop = stop_ev
+        self._qb_src_pipeline = src_pipe
+        self._qb_wb_gains = None
+        src_pipe.set_state(Gst.State.PLAYING)
+
+        def _feeder() -> None:
+            gains: Optional[tuple[float, float]] = None
+            while not stop_ev.is_set() and not self._closing.is_set():
+                if self._op_gen != launched_gen:
+                    break
+                smp = qbsink.emit("try-pull-sample", 150 * Gst.MSECOND)
+                if smp is None:
+                    if src_bus is not None:
+                        msg = src_bus.pop_filtered(Gst.MessageType.ERROR)
+                        if msg is not None:
+                            err, dbg = msg.parse_error()
+                            if self.on_error and self._op_gen == launched_gen and not stop_ev.is_set():
+                                self.on_error(f"{err.message} ({dbg})" if dbg else err.message)
+                            break
+                    continue
+                try:
+                    vi = GstVideo.VideoInfo.new_from_caps(smp.get_caps())
+                    buf = smp.get_buffer()
+                    if not vi or not buf or vi.height <= 0 or vi.width <= 0:
+                        continue
+                    ok_map, mi = buf.map(Gst.MapFlags.READ)
+                    if not ok_map:
+                        continue
+                    try:
+                        h, w = vi.height, vi.width
+                        stride = len(mi.data) // h
+                        if stride < w * 3:
+                            continue
+                        raw = np.frombuffer(mi.data, dtype=np.uint8)[: h * stride].reshape((h, stride))
+                        bgr = raw[:, : w * 3].reshape((h, w, 3))
+                        req = self._qb_raw_req
+                        if req is not None:
+                            self._qb_raw_req = None
+                            self._qb_raw_frame = bgr.copy()
+                            req.set()
+                        rgb, gains = self._decode_imx371_quad_bayer_preview(
+                            bgr, is_bgr=True, prev_gains=gains
+                        )
+                        self._qb_wb_gains = gains
+                        out_bytes = rgb.tobytes()
+                    finally:
+                        buf.unmap(mi)
+                finally:
+                    smp = None
+                if stop_ev.is_set() or self._op_gen != launched_gen:
+                    break
+                gbuf = Gst.Buffer.new_wrapped(out_bytes)
+                flow = qbsrc.emit("push-buffer", gbuf)
+                if flow != Gst.FlowReturn.OK:
+                    break
+
+        t = threading.Thread(target=_feeder, daemon=True)
+        self._qb_thread = t
+        t.start()
+
+    def _grab_live_imx371_full_frame(self, timeout: float = 1.5) -> Optional[np.ndarray]:
+        """Grab the next full-sensor 4648x3496 BGR frame directly from the active imx371 bridge."""
+        t = self._qb_thread
+        if self._qb_src_pipeline is None or t is None or not t.is_alive():
+            return None
+        ev = threading.Event()
+        self._qb_raw_frame = None
+        self._qb_raw_req = ev
+        if ev.wait(timeout=timeout):
+            frame = self._qb_raw_frame
+            self._qb_raw_frame = None
+            return frame
+        self._qb_raw_req = None
+        return None
+
+    def _launch_pipeline(
+        self,
+        pipe_desc: str,
+        async_play: bool = True,
+        qb_camera_path: Optional[str] = None,
+    ) -> None:
         pipe = Gst.parse_launch(pipe_desc)
         self._pipeline = pipe
         self._crop_elem = pipe.get_by_name("crop")
@@ -459,6 +662,8 @@ class CameraPipeline:
                 with self._lock:
                     if self._pipeline is pipe and self._op_gen == launched_gen:
                         pipe.set_state(Gst.State.PLAYING)
+                        if qb_camera_path:
+                            self._start_quad_bayer_bridge_locked(qb_camera_path, pipe, launched_gen)
                         started_cam = self.camera
                 if started_cam is not None and self.on_stream_active:
                     self.on_stream_active(started_cam)
@@ -466,6 +671,8 @@ class CameraPipeline:
             threading.Thread(target=_play, daemon=True).start()
         else:
             pipe.set_state(Gst.State.PLAYING)
+            if qb_camera_path:
+                self._start_quad_bayer_bridge_locked(qb_camera_path, pipe, launched_gen)
             if self.camera is not None and self.on_stream_active:
                 self.on_stream_active(self.camera)
 
@@ -554,8 +761,41 @@ class CameraPipeline:
         finally:
             buf.unmap(mapinfo)
 
+    @staticmethod
+    def _reset_qcom_camss_media_links() -> None:
+        """Reset non-immutable /dev/media0 links after direct libcamerasrc use so PipeWire won't hit EBUSY."""
+        if not os.path.exists("/dev/media0"):
+            return
+        mc = shutil.which("media-ctl")
+        if not mc:
+            return
+        try:
+            subprocess.run(
+                [mc, "-d", "/dev/media0", "-r"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=1.5,
+                check=False,
+            )
+        except Exception:
+            pass
+
     def _stop_locked(self) -> None:
         """Stop active pipeline assuming self._lock is held."""
+        had_qb = self._qb_src_pipeline is not None
+        self._qb_stop.set()
+        if self._qb_src_pipeline is not None:
+            try:
+                self._qb_src_pipeline.set_state(Gst.State.NULL)
+                self._qb_src_pipeline.get_state(1 * Gst.SECOND)
+            except Exception:
+                pass
+            self._qb_src_pipeline = None
+        if self._qb_thread is not None:
+            t = self._qb_thread
+            self._qb_thread = None
+            if t.is_alive() and t is not threading.current_thread():
+                t.join(timeout=1.0)
         if self._pipeline:
             bus = self._pipeline.get_bus()
             if bus and self._bus_watch_id is not None:
@@ -576,6 +816,8 @@ class CameraPipeline:
         self._bal_elem = None
         self._sink_elem = None
         gc.collect()
+        if had_qb:
+            self._reset_qcom_camss_media_links()
 
     def stop(self) -> None:
         """Cancel pending async transitions and tear down the active GStreamer pipeline safely."""
@@ -1192,6 +1434,7 @@ sys.exit(0 if saved > 0 else 2)
                 rows = raw[: rh * stride].reshape((rh, stride))
                 rgba = rows[:, : rw * 4].reshape((rh, rw, 4))
                 frames.append(np.ascontiguousarray(rgba[:, :, :3]))
+        self._reset_qcom_camss_media_links()
         return frames
 
     def _capture_highres_frame(
@@ -1205,6 +1448,41 @@ sys.exit(0 if saved > 0 else 2)
             self.resolution in ("2104x1560", "4208x3120") and bool(cam.camera_path)
         )
         use_imx371_fullsensor = self._uses_fullsensor_libcamera_preview(cam)
+        if use_imx371_fullsensor:
+            # Zero-freeze instant capture directly from the live 4648x3496 Quad-Bayer bridge
+            live_bgr = self._grab_live_imx371_full_frame(timeout=1.5)
+            if live_bgr is not None:
+                w, h = map(int, self.resolution.split("x"))
+                flip_method = self.get_effective_flip_method(cam)
+                raw_rgb = self._decode_imx371_quad_bayer_still(live_bgr, is_bgr=True)
+                del live_bgr
+                if (w, h) != (raw_rgb.shape[1], raw_rgb.shape[0]):
+                    sh, sw = raw_rgb.shape[:2]
+                    target_ar = float(w) / float(h)
+                    src_ar = float(sw) / float(sh)
+                    if src_ar > target_ar + 0.02:
+                        new_sw = max(2, int(round(sh * target_ar)) & ~1)
+                        x0 = (sw - new_sw) // 2
+                        raw_rgb = raw_rgb[:, x0 : x0 + new_sw]
+                    elif target_ar > src_ar + 0.02:
+                        new_sh = max(2, int(round(sw / target_ar)) & ~1)
+                        y0 = (sh - new_sh) // 2
+                        raw_rgb = raw_rgb[y0 : y0 + new_sh, :]
+                    interp = cv2.INTER_AREA if (w < raw_rgb.shape[1] and h < raw_rgb.shape[0]) else cv2.INTER_CUBIC
+                    raw_rgb = np.ascontiguousarray(cv2.resize(raw_rgb, (w, h), interpolation=interp))
+                proc_rgb = self._apply_flip_crop_balance(
+                    raw_rgb,
+                    flip_method,
+                    self.zoom,
+                    0.0,
+                    self.contrast,
+                    self.saturation,
+                )
+                del raw_rgb
+                oh, ow = proc_rgb.shape[:2]
+                self.last_capture_note = f"{ow}×{oh} native"
+                return (proc_rgb.tobytes(), ow, oh, time.monotonic())
+
         use_qcom_libcamera_rgba = use_imx371_fullsensor or (
             self._is_qcom_softisp_sensor(cam)
             and self.resolution in ("2320x1744", "2584x1940", "3840x2160", "4648x3496")
@@ -1260,8 +1538,10 @@ sys.exit(0 if saved > 0 else 2)
                         else:
                             raw_rgb = frames[-1]
                         del frames
+                        if use_imx371_fullsensor:
+                            raw_rgb = self._decode_imx371_quad_bayer_still(raw_rgb)
                         if use_imx371_fullsensor and (w, h) != (raw_rgb.shape[1], raw_rgb.shape[0]):
-                            # Aspect-preserving center crop (for 16:9 targets) then high-quality area downscale
+                            # Aspect-preserving center crop (for 16:9 targets) then high-quality resize
                             sh, sw = raw_rgb.shape[:2]
                             target_ar = float(w) / float(h)
                             src_ar = float(sw) / float(sh)
@@ -1273,8 +1553,9 @@ sys.exit(0 if saved > 0 else 2)
                                 new_sh = max(2, int(round(sw / target_ar)) & ~1)
                                 y0 = (sh - new_sh) // 2
                                 raw_rgb = raw_rgb[y0 : y0 + new_sh, :]
+                            interp = cv2.INTER_AREA if (w < raw_rgb.shape[1] and h < raw_rgb.shape[0]) else cv2.INTER_CUBIC
                             raw_rgb = np.ascontiguousarray(
-                                cv2.resize(raw_rgb, (w, h), interpolation=cv2.INTER_AREA)
+                                cv2.resize(raw_rgb, (w, h), interpolation=interp)
                             )
                         proc_rgb = self._apply_flip_crop_balance(
                             raw_rgb,
@@ -1779,18 +2060,19 @@ sys.exit(0 if saved > 0 else 2)
                 )
 
             if self._uses_fullsensor_libcamera_preview(cam):
-                rec_w, rec_h = 960, 720
+                rec_w, rec_h = 1160, 872
                 flip_method = self.get_effective_flip_method(cam)
                 out_w, out_h = self._oriented_dimensions(cam, rec_w, rec_h)
                 top, bottom, left, right = self._compute_crop_margins(out_w, out_h, self.zoom)
                 orient_flip = self._sensor_orientation_videoflip(cam)
                 orient_stage = f"videoflip method={orient_flip} ! " if orient_flip != "none" else ""
                 src_stage = (
-                    f'libcamerasrc camera-name="{cam.camera_path}" name=src ! '
-                    f'video/x-raw,format=RGBA,width=[4640,4656],height=[3488,3496] ! '
-                    f'videoscale method=0 ! video/x-raw,format=RGBA,width={rec_w},height={rec_h} ! '
+                    f'appsrc name=qbsrc is-live=true format=time do-timestamp=true block=false max-bytes=9000000 '
+                    f'caps="video/x-raw,format=RGB,width={rec_w},height={rec_h},framerate=10/1" ! '
                 )
+                qb_cam_path: Optional[str] = cam.camera_path
             else:
+                qb_cam_path = None
                 rec_src_caps = self._src_caps_for(cam, w, h)
                 orient_stage = ""
                 src_stage = (
@@ -1818,7 +2100,7 @@ sys.exit(0 if saved > 0 else 2)
             self.is_recording = True
             self._frame_seq = 0
             self._last_frame_monotonic = time.monotonic()
-            self._launch_pipeline(pipe_desc)
+            self._launch_pipeline(pipe_desc, qb_camera_path=qb_cam_path)
             return out_path
 
     def stop_recording(self) -> Optional[str]:

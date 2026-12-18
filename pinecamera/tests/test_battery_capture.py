@@ -592,22 +592,40 @@ class ViewfinderAspectAndFilenameTests(unittest.TestCase):
             default_resolution="1600x1200",
         )
         self.assertTrue(CameraPipeline._uses_fullsensor_libcamera_preview(cam_371))
-        self.assertEqual(CameraPipeline._sensor_orientation_videoflip(cam_371), "clockwise")
+        self.assertEqual(CameraPipeline._sensor_orientation_videoflip(cam_371), "counterclockwise")
+        self.assertEqual(cam_371.flip_method("auto", True, "normal"), "horizontal-flip")
+        self.assertEqual(cam_371.flip_method("auto", False, "normal"), "rotate-180")
 
         pipe = CameraPipeline(
             flash=mock.MagicMock(available=False),
             focus=mock.MagicMock(available=False),
             battery=BatteryPowerMonitor(power_supply_dir="/nonexistent"),
         )
-        launched: list[str] = []
-        with mock.patch.object(pipe, "_launch_pipeline", side_effect=lambda d, **_: launched.append(d)):
+        launched: list[tuple[str, object]] = []
+        with mock.patch.object(
+            pipe,
+            "_launch_pipeline",
+            side_effect=lambda d, **kw: launched.append((d, kw.get("qb_camera_path"))),
+        ):
             pipe.start_preview(cam_371, resolution="1600x1200")
-        self.assertEqual(pipe.preview_resolution, "960x720")
+        self.assertEqual(pipe.preview_resolution, "1160x872")
         self.assertEqual(len(launched), 1)
-        self.assertIn("libcamerasrc", launched[0])
-        self.assertIn("width=[4640,4656],height=[3488,3496]", launched[0])
-        self.assertIn("videoscale method=0", launched[0])
-        self.assertIn("videoflip method=clockwise", launched[0])
+        desc, qb_path = launched[0]
+        self.assertEqual(qb_path, cam_371.camera_path)
+        self.assertIn("appsrc name=qbsrc", desc)
+        self.assertIn("width=1160,height=872", desc)
+        self.assertIn("videoflip method=counterclockwise", desc)
+
+        # Synthetic Quad-Bayer pure-red scene (R=200, G=40, B=40 in 4x4 layout) recovers saturated red
+        synth = np.full((64, 64, 3), 40, dtype=np.uint8)
+        synth[0::4, 0::4, 0] = 200
+        synth[1::4, 1::4, 2] = 200
+        preview_rgb, _ = CameraPipeline._decode_imx371_quad_bayer_preview(synth, is_bgr=False)
+        self.assertEqual(preview_rgb.shape, (16, 16, 3))
+        self.assertGreater(float(preview_rgb[:, :, 0].mean()), float(preview_rgb[:, :, 1].mean()) + 40.0)
+        still_rgb = CameraPipeline._decode_imx371_quad_bayer_still(synth)
+        self.assertEqual(still_rgb.shape, (32, 32, 3))
+        self.assertGreater(float(still_rgb[:, :, 0].mean()), float(still_rgb[:, :, 1].mean()) + 40.0)
 
 
 if __name__ == "__main__":

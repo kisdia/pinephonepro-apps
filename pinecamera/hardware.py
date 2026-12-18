@@ -157,6 +157,18 @@ class CameraInfo:
         eff = orient_map.get(rotation_override, "normal")
         mirrored = (self.facing == "front") and mirror_front
 
+        # OnePlus 6 front sensor (imx371) reports sensor_rotation=90 (PipeWire rotate-270 / CCW);
+        # horizontal-flip + CCW gives upright mirrored preview, rotate-180 + CCW gives upright un-mirrored.
+        if self.facing == "front" and "imx371" in (self.sensor or "").lower() and self.sensor_rotation == 90:
+            if eff == "normal":
+                return "horizontal-flip" if mirrored else "rotate-180"
+            if eff == "left-up":
+                return "upper-left-diagonal" if mirrored else "counterclockwise"
+            if eff == "right-up":
+                return "upper-right-diagonal" if mirrored else "clockwise"
+            if eff == "bottom-up":
+                return "vertical-flip" if mirrored else "none"
+
         # PinePhone Pro front sensor (ov8858) is mounted at sensor_rotation=90
         if self.sensor_rotation == 90:
             if eff == "normal":

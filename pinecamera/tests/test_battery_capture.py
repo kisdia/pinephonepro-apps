@@ -580,6 +580,35 @@ class ViewfinderAspectAndFilenameTests(unittest.TestCase):
             fname = os.path.basename(out_path)
             self.assertRegex(fname, r"^IMG_\d{8}_\d{6}_imx519\.jpg$")
 
+    def test_imx371_uses_fullsensor_libcamera_preview_and_capture(self) -> None:
+        cam_371 = CameraInfo(
+            node_name="pw_371",
+            camera_path="/base/soc@0/cci@ac4a000/i2c-bus@0/camera@10",
+            label="Front Camera",
+            facing="front",
+            sensor="imx371",
+            sensor_rotation=90,
+            supported_resolutions=["1280x720", "1600x1200", "4648x3496"],
+            default_resolution="1600x1200",
+        )
+        self.assertTrue(CameraPipeline._uses_fullsensor_libcamera_preview(cam_371))
+        self.assertEqual(CameraPipeline._sensor_orientation_videoflip(cam_371), "clockwise")
+
+        pipe = CameraPipeline(
+            flash=mock.MagicMock(available=False),
+            focus=mock.MagicMock(available=False),
+            battery=BatteryPowerMonitor(power_supply_dir="/nonexistent"),
+        )
+        launched: list[str] = []
+        with mock.patch.object(pipe, "_launch_pipeline", side_effect=lambda d, **_: launched.append(d)):
+            pipe.start_preview(cam_371, resolution="1600x1200")
+        self.assertEqual(pipe.preview_resolution, "960x720")
+        self.assertEqual(len(launched), 1)
+        self.assertIn("libcamerasrc", launched[0])
+        self.assertIn("width=[4640,4656],height=[3488,3496]", launched[0])
+        self.assertIn("videoscale method=0", launched[0])
+        self.assertIn("videoflip method=clockwise", launched[0])
+
 
 if __name__ == "__main__":
     unittest.main()

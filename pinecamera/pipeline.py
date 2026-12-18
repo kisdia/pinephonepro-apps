@@ -246,6 +246,28 @@ class CameraPipeline:
         s = (camera.sensor or "").lower()
         return any(k in s for k in ("imx519", "imx376", "imx371")) or "cci_ac4a000" in (camera.node_name or "")
 
+    @staticmethod
+    def _uses_fullsensor_libcamera_preview(camera: Optional[CameraInfo]) -> bool:
+        """OnePlus 6 front imx371 only exposes 4656x3496 in hardware.
+
+        Requesting smaller sizes via PipeWire causes libcamera SimplePipeline
+        SoftISP to center-crop (3.6x zoom) and zero out SwStatsCpu statistics
+        (clamping AWB R/B gains to 4.0/4.0 -> purple tint). Streaming full
+        4648x3496 via libcamerasrc and downscaling with videoscale fixes both.
+        """
+        if not camera or not camera.camera_path:
+            return False
+        return "imx371" in (camera.sensor or "").lower()
+
+    @staticmethod
+    def _sensor_orientation_videoflip(camera: CameraInfo) -> str:
+        """Return GStreamer videoflip method equivalent to PipeWire's image-orientation tag."""
+        return {
+            90: "clockwise",
+            180: "rotate-180",
+            270: "counterclockwise",
+        }.get(int(camera.sensor_rotation), "none")
+
     @classmethod
     def _src_caps_for(
         cls,
@@ -286,28 +308,48 @@ class CameraPipeline:
             if device_orientation is not None:
                 self.device_orientation = device_orientation
 
-            self.preview_resolution = self.preview_resolution_for(self.resolution)
-            w, h = map(int, self.preview_resolution.split("x"))
-            fps = self.battery.recommended_preview_fps()
-            flip_method = self.get_effective_flip_method(camera)
-            out_w, out_h = self._oriented_dimensions(camera, w, h)
-            top, bottom, left, right = self._compute_crop_margins(out_w, out_h, self.zoom)
+            if self._uses_fullsensor_libcamera_preview(camera):
+                self.preview_resolution = "960x720"
+                w, h = 960, 720
+                flip_method = self.get_effective_flip_method(camera)
+                out_w, out_h = self._oriented_dimensions(camera, w, h)
+                top, bottom, left, right = self._compute_crop_margins(out_w, out_h, self.zoom)
+                orient_flip = self._sensor_orientation_videoflip(camera)
+                orient_stage = f"videoflip method={orient_flip} ! " if orient_flip != "none" else ""
+                pipe_desc = (
+                    f'libcamerasrc camera-name="{camera.camera_path}" name=src ! '
+                    f'video/x-raw,format=RGBA,width=[4640,4656],height=[3488,3496] ! '
+                    f'videoscale method=0 ! video/x-raw,format=RGBA,width={w},height={h} ! '
+                    f'videobalance name=bal brightness={self.brightness:.3f} contrast={self.contrast:.3f} saturation={self.saturation:.3f} hue={self.hue:.3f} ! '
+                    f'videoflip name=flip method={flip_method} ! '
+                    f'videocrop name=crop top={top} bottom={bottom} left={left} right={right} ! '
+                    f'{orient_stage}'
+                    f'videoconvert ! '
+                    f'gtk4paintablesink name=sink sync=false qos=false enable-last-sample=true'
+                )
+            else:
+                self.preview_resolution = self.preview_resolution_for(self.resolution)
+                w, h = map(int, self.preview_resolution.split("x"))
+                fps = self.battery.recommended_preview_fps()
+                flip_method = self.get_effective_flip_method(camera)
+                out_w, out_h = self._oriented_dimensions(camera, w, h)
+                top, bottom, left, right = self._compute_crop_margins(out_w, out_h, self.zoom)
 
-            src_caps = self._src_caps_for(camera, w, h)
-            rate_stage = ""
-            if not self._is_qcom_softisp_sensor(camera):
-                rate_caps = self._src_caps_for(camera, w, h, fps=fps)
-                rate_stage = f"videorate drop-only=true ! {rate_caps} ! "
-            pipe_desc = (
-                f'pipewiresrc target-object="{camera.node_name}" do-timestamp=true name=src ! '
-                f'{src_caps} ! '
-                f'{rate_stage}'
-                f'videobalance name=bal brightness={self.brightness:.3f} contrast={self.contrast:.3f} saturation={self.saturation:.3f} hue={self.hue:.3f} ! '
-                f'videoflip name=flip method={flip_method} ! '
-                f'videocrop name=crop top={top} bottom={bottom} left={left} right={right} ! '
-                f'videoconvert ! '
-                f'gtk4paintablesink name=sink sync=false qos=false enable-last-sample=true'
-            )
+                src_caps = self._src_caps_for(camera, w, h)
+                rate_stage = ""
+                if not self._is_qcom_softisp_sensor(camera):
+                    rate_caps = self._src_caps_for(camera, w, h, fps=fps)
+                    rate_stage = f"videorate drop-only=true ! {rate_caps} ! "
+                pipe_desc = (
+                    f'pipewiresrc target-object="{camera.node_name}" do-timestamp=true name=src ! '
+                    f'{src_caps} ! '
+                    f'{rate_stage}'
+                    f'videobalance name=bal brightness={self.brightness:.3f} contrast={self.contrast:.3f} saturation={self.saturation:.3f} hue={self.hue:.3f} ! '
+                    f'videoflip name=flip method={flip_method} ! '
+                    f'videocrop name=crop top={top} bottom={bottom} left={left} right={right} ! '
+                    f'videoconvert ! '
+                    f'gtk4paintablesink name=sink sync=false qos=false enable-last-sample=true'
+                )
 
             self._frame_seq = 0
             self._last_frame_monotonic = time.monotonic()
@@ -384,7 +426,11 @@ class CameraPipeline:
         else:
             self.resolution = camera.default_resolution
 
-        target_preview = self.preview_resolution_for(self.resolution)
+        target_preview = (
+            "960x720"
+            if self._uses_fullsensor_libcamera_preview(camera)
+            else self.preview_resolution_for(self.resolution)
+        )
         if self._pipeline is None or self.camera != camera or target_preview != self.preview_resolution:
             self.start_preview_async(camera, resolution=self.resolution, on_done=on_done)
             return
@@ -1158,7 +1204,8 @@ sys.exit(0 if saved > 0 else 2)
         use_libcamera_direct = (
             self.resolution in ("2104x1560", "4208x3120") and bool(cam.camera_path)
         )
-        use_qcom_libcamera_rgba = (
+        use_imx371_fullsensor = self._uses_fullsensor_libcamera_preview(cam)
+        use_qcom_libcamera_rgba = use_imx371_fullsensor or (
             self._is_qcom_softisp_sensor(cam)
             and self.resolution in ("2320x1744", "2584x1940", "3840x2160", "4648x3496")
             and bool(cam.camera_path)
@@ -1187,10 +1234,11 @@ sys.exit(0 if saved > 0 else 2)
                     strobe_used = True
 
                 if use_qcom_libcamera_rgba:
+                    cap_w, cap_h = (4648, 3496) if use_imx371_fullsensor else (w, h)
                     frames = self._capture_libcamera_rgba_frames(
                         cam.camera_path,
-                        w,
-                        h,
+                        cap_w,
+                        cap_h,
                         min_warmup=6,
                         max_warmup=14,
                         keep=2,
@@ -1212,6 +1260,22 @@ sys.exit(0 if saved > 0 else 2)
                         else:
                             raw_rgb = frames[-1]
                         del frames
+                        if use_imx371_fullsensor and (w, h) != (raw_rgb.shape[1], raw_rgb.shape[0]):
+                            # Aspect-preserving center crop (for 16:9 targets) then high-quality area downscale
+                            sh, sw = raw_rgb.shape[:2]
+                            target_ar = float(w) / float(h)
+                            src_ar = float(sw) / float(sh)
+                            if src_ar > target_ar + 0.02:
+                                new_sw = max(2, int(round(sh * target_ar)) & ~1)
+                                x0 = (sw - new_sw) // 2
+                                raw_rgb = raw_rgb[:, x0 : x0 + new_sw]
+                            elif target_ar > src_ar + 0.02:
+                                new_sh = max(2, int(round(sw / target_ar)) & ~1)
+                                y0 = (sh - new_sh) // 2
+                                raw_rgb = raw_rgb[y0 : y0 + new_sh, :]
+                            raw_rgb = np.ascontiguousarray(
+                                cv2.resize(raw_rgb, (w, h), interpolation=cv2.INTER_AREA)
+                            )
                         proc_rgb = self._apply_flip_crop_balance(
                             raw_rgb,
                             flip_method,
@@ -1472,7 +1536,11 @@ sys.exit(0 if saved > 0 else 2)
         del proc_arr, rgb_arr, rgb_bytes
 
         # Apply the same stream image-orientation tag rotation gtk4paintablesink displays on live preview
-        display_orient = self.get_display_image_orientation(cam)
+        # (For full-sensor libcamerasrc preview on imx371, orientation flip is already baked into the preview pipeline.)
+        if used_preview_frame and self._uses_fullsensor_libcamera_preview(cam):
+            display_orient = "rotate-0"
+        else:
+            display_orient = self.get_display_image_orientation(cam)
         oriented_img = self.apply_image_orientation_pil(img, display_orient)
         if oriented_img is not img:
             img.close()
@@ -1710,14 +1778,32 @@ sys.exit(0 if saved > 0 else 2)
                     "avenc_aac bitrate=128000 ! aacparse ! queue ! mux. "
                 )
 
-            rec_src_caps = self._src_caps_for(cam, w, h)
+            if self._uses_fullsensor_libcamera_preview(cam):
+                rec_w, rec_h = 960, 720
+                flip_method = self.get_effective_flip_method(cam)
+                out_w, out_h = self._oriented_dimensions(cam, rec_w, rec_h)
+                top, bottom, left, right = self._compute_crop_margins(out_w, out_h, self.zoom)
+                orient_flip = self._sensor_orientation_videoflip(cam)
+                orient_stage = f"videoflip method={orient_flip} ! " if orient_flip != "none" else ""
+                src_stage = (
+                    f'libcamerasrc camera-name="{cam.camera_path}" name=src ! '
+                    f'video/x-raw,format=RGBA,width=[4640,4656],height=[3488,3496] ! '
+                    f'videoscale method=0 ! video/x-raw,format=RGBA,width={rec_w},height={rec_h} ! '
+                )
+            else:
+                rec_src_caps = self._src_caps_for(cam, w, h)
+                orient_stage = ""
+                src_stage = (
+                    f'pipewiresrc target-object="{cam.node_name}" do-timestamp=true name=src ! '
+                    f'{rec_src_caps} ! '
+                )
             pipe_desc = (
-                f'pipewiresrc target-object="{cam.node_name}" do-timestamp=true name=src ! '
-                f'{rec_src_caps} ! '
+                f'{src_stage}'
                 f'videoconvert ! '
                 f'videobalance name=bal brightness={self.brightness:.3f} contrast={self.contrast:.3f} saturation={self.saturation:.3f} hue={self.hue:.3f} ! '
                 f'videoflip name=flip method={flip_method} ! '
                 f'videocrop name=crop top={top} bottom={bottom} left={left} right={right} ! '
+                f'{orient_stage}'
                 f'tee name=t '
                 f't. ! queue leaky=downstream max-size-buffers=2 ! videoconvert ! gtk4paintablesink name=sink sync=false qos=false '
                 f't. ! queue max-size-buffers=30 leaky=downstream ! videorate ! video/x-raw,framerate=24/1 ! '

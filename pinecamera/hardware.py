@@ -360,13 +360,16 @@ def _build_camera_info(
         label = "Front Camera"
         if "imx371" in sensor_low:
             resolutions = list(IMX371_RESOLUTIONS)
+            default_res = "1600x1200"
         else:
             resolutions = list(FRONT_RESOLUTIONS)
+            default_res = "1280x720"
         has_flash = False
         has_focus = False
     else:
         facing = "rear"
         label = "Rear Camera"
+        default_res = "1280x720"
         if "imx519" in sensor_low:
             resolutions = list(IMX519_RESOLUTIONS)
         elif "imx376" in sensor_low:
@@ -384,7 +387,7 @@ def _build_camera_info(
         sensor=sensor,
         sensor_rotation=rotation,
         supported_resolutions=resolutions,
-        default_resolution="1280x720",
+        default_resolution=default_res,
         has_flash=has_flash,
         has_focus=has_focus,
         node_id=node_id,

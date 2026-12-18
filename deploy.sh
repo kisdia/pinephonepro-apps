@@ -423,6 +423,14 @@ EOF
     sudo "$REPO_DIR/patches/fix-eg25-modem.sh" || warn "Modem fix script reported a non-fatal warning."
   elif [ "$IS_SDM845" -eq 1 ]; then
     info "Skipping EG25-G USB modem fix on Qualcomm SDM845 (integrated qcom-soc modem)."
+    # Prevent ufshcd-qcom 1d84000.ufshc pa_err/dl_err/host_reset storms that corrupt ext4 under I/O
+    if [ -f "$REPO_DIR/patches/99-oneplus6-ufs.rules" ]; then
+      info "Installing OnePlus 6 UFS stability udev rule (/etc/udev/rules.d/99-oneplus6-ufs.rules)..."
+      sudo install -m 644 "$REPO_DIR/patches/99-oneplus6-ufs.rules" /etc/udev/rules.d/99-oneplus6-ufs.rules
+      sudo udevadm control --reload-rules
+      sudo udevadm trigger --action=change /sys/bus/platform/devices/1d84000.ufshc 2>/dev/null || true
+      sync
+    fi
     # On OnePlus 6 kernel 6.12.117+, SLIMBUS_1_TX/2_TX fail Q6AFE enable (-22), causing PipeWire to drop HiFi/Speaker
     if [ -x "$REPO_DIR/patches/fix-oneplus6-audio.sh" ] && command -v pactl >/dev/null 2>&1; then
       if ! pactl list sinks short 2>/dev/null | grep -qi "Speaker"; then

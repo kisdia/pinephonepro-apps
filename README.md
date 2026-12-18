@@ -236,6 +236,16 @@ The `oneplus` branch extends all 28 apps, `deploy.sh`, `install.sh`, and `PineDo
   - Detects the OnePlus 6 **`lc898217xc`** VCM autofocus actuator (`0..2047` range, scaled automatically across focus presets).
   - Scales `/sys/class/leds/white:flash/brightness` against `max_brightness` (`255` on OnePlus 6 vs `1` on PinePhone Pro).
   - Restricts PinePhone Pro RKISP1 CCM matrices and `ov8858`/`imx258` PipeWire AE/AWB overrides so they are not applied to Qualcomm sensors.
+- **UFS Storage Reset & `ext4` Corruption Fix on Kernel `6.12-sdm845` ([`patches/99-oneplus6-ufs.rules`](patches/99-oneplus6-ufs.rules))**:
+  - On OnePlus 6 (`enchilada`) running Mobian `6.12-sdm845`, the Qualcomm UFS controller (`ufshcd-qcom 1d84000.ufshc`, Samsung `KLUCG2K1EA-B0C1`) can hit repeated `pa_err=0x80000010`, `dl_err`, and `host_reset` link drops every ~2 seconds even with healthy NAND wear (`eol_info=0x01`, `life_time_estimation_a/b=0x04`). Under heavy write I/O (builds, `depmod`, IDE/Node workers), these link resets can cause `ext4` directory/journal/bitmap checksum corruption and 0-byte truncated files.
+  - Disabling UFS clock gating, devfreq clock scaling, auto-hibern8, and runtime PM stops the `host_reset` storm completely. Install the udev rule (also installed automatically by `deploy.sh` on SDM845):
+    ```bash
+    sudo install -m 644 patches/99-oneplus6-ufs.rules /etc/udev/rules.d/99-oneplus6-ufs.rules
+    sudo udevadm control --reload-rules
+    sudo udevadm trigger --action=change /sys/bus/platform/devices/1d84000.ufshc
+    sync
+    ```
+  - Verify `dmesg | grep -iE 'ufshcd.*host_reset: total|ext4' | tail -n 10` stops incrementing and check live sysfs values (`clkgate_enable=0`, `clkscale_enable=0`, `auto_hibern8=0`, `power/control=on`).
 - **Speaker Audio Fix on Kernel `6.12.117+` ([`patches/fix-oneplus6-audio.sh`](patches/fix-oneplus6-audio.sh))**:
   - On Mobian's `linux-image-6.12-sdm845` (`6.12.117-1`), Qualcomm Q6AFE returns error `-22` (`DSP returned error[9]`) when enabling `SLIMBUS_1_TX` (Top Mic, `hw:0,3`) and `SLIMBUS_2_TX` (Headset Mic, `hw:0,5`), causing PipeWire's ALSA UCM prober to reject the entire `HiFi` profile and fall back to `Voice Call` (earpiece only).
   - `patches/fix-oneplus6-audio.sh` (also wired into `deploy.sh` and `PineDoctor`) backs up `/usr/share/alsa/ucm2/OnePlus/enchilada/HiFi.conf` and restores a working `HiFi` profile with **Speaker (`hw:0,2`)**, **Headphones (`hw:0,4`)**, and **Bottom Microphone (`hw:0,1`)**.
@@ -256,6 +266,10 @@ An active upstream/community patch set exists in **`codeberg.org/sdm845/linux`**
 3. **`4742099892`** (`arm64: dts: qcom: sdm845-oneplus: Camera bringup`):
    - Adds `bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>` on `camera@1a`'s endpoint and fixes `rotation = <270>` (currently `90` in Mobian's DTB).
    - When backporting `imx519.c` as an out-of-tree module against `linux-headers-6.12-sdm845`, inferring C-PHY when `num_lanes == 3` or `link_freq == 500399375` avoids needing to reflash the DTB/boot partition.
+4. **Safe Out-of-Tree Module Testing Rules (`6.12-sdm845`)**:
+   - Build in `/tmp` (RAM `tmpfs`) with throttled jobs (`make -j2`), never on UFS storage; validate `[ -s file.ko ]`, ARM64 ELF (`file`), and matching `6.12-sdm845` `vermagic` (`modinfo`), and run `sync` before any module operation.
+   - Test `imx519.ko` and `qcom-camss.ko` strictly via `sudo insmod /tmp/...` (after stopping `wireplumber`/`pipewire`, unloading stock `qcom_camss`/`imx519`, and `sudo modprobe videobuf2-dma-sg`). Do **not** install experimental modules into `/lib/modules/6.12-sdm845/updates/` across reboots until proven boot-safe so reboots always fall back to stock modules.
+   - Do **not** run live `modprobe -r qcom_camss` after a camera app has already used it on `6.12-sdm845`; reboot cleanly (`sudo sync && sudo reboot`) before reloading.
 
 ---
 

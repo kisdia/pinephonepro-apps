@@ -1,0 +1,8 @@
+# OnePlus 6 (SDM845) UFS host controller (1d84000.ufshc) stability workaround.
+# Disables UFS clock gating, devfreq clock scaling, auto-hibern8, and runtime PM
+# to prevent repeated pa_err/dl_err/host_reset link drops that corrupt ext4 under I/O.
+ACTION=="add|change", SUBSYSTEM=="platform", KERNEL=="1d84000.ufshc", \
+    ATTR{clkgate_enable}="0", \
+    ATTR{clkscale_enable}="0", \
+    ATTR{auto_hibern8}="0", \
+    ATTR{power/control}="on"

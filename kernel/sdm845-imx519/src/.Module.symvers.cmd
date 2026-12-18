@@ -1,0 +1,1 @@
+savedcmd_/home/mobian/pinephonepro-apps/kernel/sdm845-imx519/src/Module.symvers :=  scripts/mod/modpost -M -m       -o /home/mobian/pinephonepro-apps/kernel/sdm845-imx519/src/Module.symvers -n -T /home/mobian/pinephonepro-apps/kernel/sdm845-imx519/src/modules.order -i Module.symvers -e 

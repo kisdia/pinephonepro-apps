@@ -1,0 +1,1 @@
+savedcmd_/home/mobian/pinephonepro-apps/kernel/sdm845-imx519/src/imx519.mod := printf '%s\n'   imx519.o | awk '!x[$$0]++ { print("/home/mobian/pinephonepro-apps/kernel/sdm845-imx519/src/"$$0) }' > /home/mobian/pinephonepro-apps/kernel/sdm845-imx519/src/imx519.mod

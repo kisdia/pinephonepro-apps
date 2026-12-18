@@ -14,7 +14,6 @@ import time
 from datetime import datetime
 from typing import Callable, Optional
 
-import cv2
 import gi
 import numpy as np
 from PIL import Image, ImageOps
@@ -24,7 +23,7 @@ gi.require_version("Gst", "1.0")
 gi.require_version("GstVideo", "1.0")
 from gi.repository import GLib, Gst, GstVideo
 
-from .color_calib import apply_color_pipeline, get_wb_label, get_wb_preview_hue
+from .color_calib import apply_color_pipeline, get_cv2, get_wb_label, get_wb_preview_hue
 from .gps import GPSFix
 from .hardware import (
     FOCUS_MODE_PRESETS,
@@ -276,12 +275,23 @@ class CameraPipeline:
 
     _QB_U8_NORM = np.arange(256, dtype=np.float32) / 255.0
     _QB_TO_LIN = np.power(_QB_U8_NORM, 2.2).astype(np.float32)
+    _QB_LUT_CACHE: dict[int, np.ndarray] = {}
 
     @classmethod
     def _build_linear_gain_lut(cls, gain_lin: float, gamma: float = 2.2) -> np.ndarray:
-        """Build a 256-entry uint8 LUT applying a linear gain in gamma-encoded sRGB space."""
+        """Build (with caching) a 256-entry uint8 LUT applying a linear gain in gamma-encoded sRGB space."""
+        key = int(round(float(gain_lin) * 100.0))
+        if abs(gamma - 2.2) < 1e-3:
+            cached = cls._QB_LUT_CACHE.get(key)
+            if cached is not None:
+                return cached
         lin = np.power(cls._QB_U8_NORM, gamma) * float(gain_lin)
-        return np.clip(np.power(np.clip(lin, 0.0, 1.0), 1.0 / gamma) * 255.0 + 0.5, 0, 255).astype(np.uint8)
+        lut = np.clip(np.power(np.clip(lin, 0.0, 1.0), 1.0 / gamma) * 255.0 + 0.5, 0, 255).astype(np.uint8)
+        if abs(gamma - 2.2) < 1e-3:
+            if len(cls._QB_LUT_CACHE) > 256:
+                cls._QB_LUT_CACHE.clear()
+            cls._QB_LUT_CACHE[key] = lut
+        return lut
 
     @classmethod
     def _estimate_imx371_wb_gains(
@@ -318,6 +328,7 @@ class CameraPipeline:
         *,
         is_bgr: bool = True,
         prev_gains: Optional[tuple[float, float]] = None,
+        update_wb: bool = True,
     ) -> tuple[np.ndarray, tuple[float, float]]:
         """Extract true-color 1160x872 RGB preview from DebayerCpu's Quad-Bayer imx371 output.
 
@@ -338,7 +349,10 @@ class CameraPipeline:
             >> 1
         ).astype(np.uint8)
         b_raw = frame_arr[2:eh:4, 2:ew:4, r_ch]
-        g_r, g_b = cls._estimate_imx371_wb_gains(r_raw, g_raw, b_raw, prev_gains=prev_gains)
+        if update_wb or prev_gains is None:
+            g_r, g_b = cls._estimate_imx371_wb_gains(r_raw, g_raw, b_raw, prev_gains=prev_gains)
+        else:
+            g_r, g_b = prev_gains
         lut_r = cls._build_linear_gain_lut(g_r)
         lut_b = cls._build_linear_gain_lut(g_b)
         rgb = np.empty((out_h, out_w, 3), dtype=np.uint8)
@@ -350,6 +364,7 @@ class CameraPipeline:
     @classmethod
     def _decode_imx371_quad_bayer_still(cls, frame_arr: np.ndarray, *, is_bgr: bool = False) -> np.ndarray:
         """Decode full 4648x3496 imx371 Quad-Bayer output into a 2324x1748 true-color RGB still."""
+        cv2 = get_cv2()
         r_ch = 2 if is_bgr else 0
         b_ch = 0 if is_bgr else 2
         h = (frame_arr.shape[0] // 4) * 4
@@ -505,7 +520,7 @@ class CameraPipeline:
 
         def _worker() -> None:
             # Short coalesce window so rapid resolution/orientation changes skip intermediate pipelines
-            time.sleep(0.05)
+            time.sleep(0.03)
             with self._lock:
                 with self._op_lock:
                     if my_gen != self._op_gen:
@@ -513,7 +528,7 @@ class CameraPipeline:
                 was_running = self._pipeline is not None
                 self._stop_locked()
                 if was_running:
-                    time.sleep(0.40)
+                    time.sleep(0.28)
             GLib.idle_add(_finish_on_main)
 
         threading.Thread(target=_worker, daemon=True).start()
@@ -568,6 +583,7 @@ class CameraPipeline:
 
         def _feeder() -> None:
             gains: Optional[tuple[float, float]] = None
+            frame_idx = 0
             while not stop_ev.is_set() and not self._closing.is_set():
                 if self._op_gen != launched_gen:
                     break
@@ -602,8 +618,12 @@ class CameraPipeline:
                             self._qb_raw_frame = bgr.copy()
                             req.set()
                         rgb, gains = self._decode_imx371_quad_bayer_preview(
-                            bgr, is_bgr=True, prev_gains=gains
+                            bgr,
+                            is_bgr=True,
+                            prev_gains=gains,
+                            update_wb=(frame_idx < 3 or (frame_idx % 3 == 0)),
                         )
+                        frame_idx += 1
                         self._qb_wb_gains = gains
                         out_bytes = rgb.tobytes()
                     finally:
@@ -988,7 +1008,7 @@ class CameraPipeline:
             gps_ifd[31] = IFDRational(round(gps_fix.accuracy * 100), 100)
         return gps_ifd
 
-    def _restore_preview_on_main(self, cam: CameraInfo) -> None:
+    def _restore_preview_on_main(self, cam: CameraInfo, *, wait: bool = True) -> None:
         """Restore live preview, dispatching to GTK main thread if called from a worker."""
         if self._closing.is_set():
             return
@@ -1006,6 +1026,8 @@ class CameraPipeline:
             return False
 
         GLib.idle_add(_restore)
+        if not wait:
+            return
         while not restored.wait(timeout=0.1):
             if self._closing.is_set():
                 return
@@ -1069,6 +1091,7 @@ class CameraPipeline:
         upscale: bool = True,
     ) -> np.ndarray:
         """Align a native burst via 4x-downscaled phase correlation, denoise-merge, and optionally upscale."""
+        cv2 = get_cv2()
         if not frames:
             raise ValueError("No frames supplied for full-resolution merge")
         base_h, base_w = frames[0].shape[:2]
@@ -1149,7 +1172,7 @@ class CameraPipeline:
             uv_plane = np.where(mask2, uv_interp, uv_plane)
 
         nv12 = np.vstack((y_plane, uv_plane))
-        return cv2.cvtColor(nv12, cv2.COLOR_YUV2RGB_NV12)
+        return get_cv2().cvtColor(nv12, get_cv2().COLOR_YUV2RGB_NV12)
 
     def _capture_libcamera_nv12_frames(
         self,
@@ -1296,13 +1319,13 @@ sys.exit(0 if saved > 0 else 2)
         cam_path: str,
         width: int,
         height: int,
-        min_warmup: int = 6,
-        max_warmup: int = 14,
-        keep: int = 2,
+        min_warmup: int = 4,
+        max_warmup: int = 10,
+        keep: int = 1,
         first_frame_timeout: float = 5.0,
-        total_timeout: float = 15.0,
+        total_timeout: float = 13.0,
     ) -> list[np.ndarray]:
-        """Capture native full-resolution RGBA frames via isolated libcamerasrc subprocess (SoftISP)."""
+        """Capture native full-resolution BGR/RGBA frames via isolated libcamerasrc subprocess (SoftISP)."""
         w_min = max(160, width - 16)
         h_min = max(120, height - 8)
         helper = """
@@ -1317,7 +1340,7 @@ min_wu, max_wu, keep = int(sys.argv[7]), int(sys.argv[8]), int(sys.argv[9])
 first_to, total_to = float(sys.argv[10]), float(sys.argv[11])
 pipe = Gst.parse_launch(
     f'libcamerasrc camera-name="{cam_path}" ! '
-    f'video/x-raw,format=RGBA,width=[{w_min},{w_max}],height=[{h_min},{h_max}] ! '
+    f'video/x-raw,format={{BGR,RGBA}},width=[{w_min},{w_max}],height=[{h_min},{h_max}] ! '
     f'appsink name=s max-buffers=1 drop=true sync=false'
 )
 appsink = pipe.get_by_name("s")
@@ -1328,7 +1351,7 @@ got = 0
 saved = 0
 prev_luma = None
 converged = False
-meta = {"width": w_max, "height": h_max, "stride": w_max * 4, "saved": 0}
+meta = {"width": w_max, "height": h_max, "stride": w_max * 3, "fmt": "BGR", "saved": 0}
 while saved < keep:
     now = time.monotonic()
     if got == 0 and (now - t0) >= first_to:
@@ -1348,11 +1371,14 @@ while saved < keep:
             if vi:
                 rw = int(vi.width)
                 rh = int(vi.height)
+                fmt = vi.finfo.name if vi.finfo else "BGR"
+                bpp = 4 if fmt in ("RGBA", "RGBx", "BGRA", "BGRx") else 3
                 meta["width"] = rw
                 meta["height"] = rh
-                vi_stride = int(vi.stride[0]) if vi.stride else rw * 4
-                buf_stride = (len(mi.data) // rh) if rh > 0 else rw * 4
-                meta["stride"] = buf_stride if (buf_stride >= rw * 4 and buf_stride < vi_stride) else vi_stride
+                meta["fmt"] = fmt
+                vi_stride = int(vi.stride[0]) if vi.stride else rw * bpp
+                buf_stride = (len(mi.data) // rh) if rh > 0 else rw * bpp
+                meta["stride"] = buf_stride if (buf_stride >= rw * bpp and buf_stride < vi_stride) else vi_stride
         got += 1
         # Sample coarse luma across RGB bytes so SoftISP AE settles before saving
         sample = mi.data[0:len(mi.data):4093]
@@ -1366,7 +1392,7 @@ while saved < keep:
                 continue
         else:
             prev_luma = luma
-        with open(f"{out_dir}/f{saved}.rgba", "wb") as f:
+        with open(f"{out_dir}/f{saved}.raw", "wb") as f:
             f.write(mi.data)
         saved += 1
         meta["saved"] = saved
@@ -1379,7 +1405,7 @@ with open(f"{out_dir}/meta.json", "w") as f:
 sys.exit(0 if saved > 0 else 2)
 """
         frames: list[np.ndarray] = []
-        with tempfile.TemporaryDirectory(prefix="pinecam_rgba_") as tmp_dir:
+        with tempfile.TemporaryDirectory(prefix="pinecam_raw_") as tmp_dir:
             cmd = [
                 sys.executable,
                 "-c",
@@ -1408,32 +1434,41 @@ sys.exit(0 if saved > 0 else 2)
                             proc.kill()
                             proc.wait(timeout=1.0)
                         return []
-                    time.sleep(0.05)
+                    time.sleep(0.03)
             finally:
                 if proc.poll() is None:
                     proc.kill()
                     proc.wait(timeout=1.0)
             if proc.returncode != 0:
+                self._reset_qcom_camss_media_links()
                 return []
             meta_path = os.path.join(tmp_dir, "meta.json")
             if not os.path.exists(meta_path):
+                self._reset_qcom_camss_media_links()
                 return []
             with open(meta_path, "r", encoding="utf-8") as mf:
                 meta = json.load(mf)
             rw = int(meta.get("width") or width)
             rh = int(meta.get("height") or height)
-            stride = int(meta.get("stride") or (rw * 4))
+            fmt = str(meta.get("fmt") or "BGR")
+            bpp = 4 if fmt in ("RGBA", "RGBx", "BGRA", "BGRx") else 3
+            stride = int(meta.get("stride") or (rw * bpp))
             saved_n = int(meta.get("saved") or 0)
             for idx in range(saved_n):
-                fpath = os.path.join(tmp_dir, f"f{idx}.rgba")
+                fpath = os.path.join(tmp_dir, f"f{idx}.raw")
                 if not os.path.exists(fpath):
                     continue
                 raw = np.fromfile(fpath, dtype=np.uint8)
                 if raw.size < rh * stride:
                     continue
                 rows = raw[: rh * stride].reshape((rh, stride))
-                rgba = rows[:, : rw * 4].reshape((rh, rw, 4))
-                frames.append(np.ascontiguousarray(rgba[:, :, :3]))
+                pix = rows[:, : rw * bpp].reshape((rh, rw, bpp))
+                if fmt == "BGR":
+                    frames.append(np.ascontiguousarray(pix[:, :, ::-1]))
+                elif fmt in ("BGRA", "BGRx"):
+                    frames.append(np.ascontiguousarray(pix[:, :, 2::-1]))
+                else:
+                    frames.append(np.ascontiguousarray(pix[:, :, :3]))
         self._reset_qcom_camss_media_links()
         return frames
 
@@ -1468,6 +1503,7 @@ sys.exit(0 if saved > 0 else 2)
                         new_sh = max(2, int(round(sw / target_ar)) & ~1)
                         y0 = (sh - new_sh) // 2
                         raw_rgb = raw_rgb[y0 : y0 + new_sh, :]
+                    cv2 = get_cv2()
                     interp = cv2.INTER_AREA if (w < raw_rgb.shape[1] and h < raw_rgb.shape[0]) else cv2.INTER_CUBIC
                     raw_rgb = np.ascontiguousarray(cv2.resize(raw_rgb, (w, h), interpolation=interp))
                 proc_rgb = self._apply_flip_crop_balance(
@@ -1492,7 +1528,7 @@ sys.exit(0 if saved > 0 else 2)
             if self._closing.is_set():
                 return None
             self._stop_locked()
-            time.sleep(0.30 if self._is_qcom_softisp_sensor(cam) else 0.18)
+            time.sleep(0.22 if self._is_qcom_softisp_sensor(cam) else 0.16)
             w, h = map(int, self.resolution.split("x"))
             flip_method = self.get_effective_flip_method(cam)
             low_batt = self.battery.is_low_power_battery()
@@ -1513,25 +1549,26 @@ sys.exit(0 if saved > 0 else 2)
 
                 if use_qcom_libcamera_rgba:
                     cap_w, cap_h = (4648, 3496) if use_imx371_fullsensor else (w, h)
+                    keep_n = 2 if (cap_w >= 3840 and not use_imx371_fullsensor) else 1
                     frames = self._capture_libcamera_rgba_frames(
                         cam.camera_path,
                         cap_w,
                         cap_h,
-                        min_warmup=6,
-                        max_warmup=14,
-                        keep=2,
+                        min_warmup=4,
+                        max_warmup=10,
+                        keep=keep_n,
                         first_frame_timeout=5.0,
-                        total_timeout=15.0,
+                        total_timeout=13.0,
                     )
                     _release_strobe()
                     if frames:
                         if len(frames) > 1:
-                            # Pick the sharpest frame (center crop) to reject handshake blur at 10fps
+                            # Pick the sharpest frame (subsampled center crop) to reject handshake blur at 10fps
                             def _center_sharpness(arr: np.ndarray) -> float:
                                 fh, fw = arr.shape[:2]
                                 y0, y1 = fh // 4, (3 * fh) // 4
                                 x0, x1 = fw // 4, (3 * fw) // 4
-                                patch = arr[y0:y1:2, x0:x1:2]
+                                patch = arr[y0:y1:4, x0:x1:4]
                                 return self._compute_focus_score(patch)
 
                             raw_rgb = max(frames, key=_center_sharpness)
@@ -1553,6 +1590,7 @@ sys.exit(0 if saved > 0 else 2)
                                 new_sh = max(2, int(round(sw / target_ar)) & ~1)
                                 y0 = (sh - new_sh) // 2
                                 raw_rgb = raw_rgb[y0 : y0 + new_sh, :]
+                            cv2 = get_cv2()
                             interp = cv2.INTER_AREA if (w < raw_rgb.shape[1] and h < raw_rgb.shape[0]) else cv2.INTER_CUBIC
                             raw_rgb = np.ascontiguousarray(
                                 cv2.resize(raw_rgb, (w, h), interpolation=interp)
@@ -1651,6 +1689,7 @@ sys.exit(0 if saved > 0 else 2)
                                     document_mode=(self.focus_mode == "documents"),
                                     max_workers=color_workers,
                                 )
+                                cv2 = get_cv2()
                                 blur = cv2.GaussianBlur(proc_base, (0, 0), 0.9)
                                 proc_base = cv2.addWeighted(proc_base, 1.25, blur, -0.25, 0)
                                 del blur
@@ -1749,11 +1788,11 @@ sys.exit(0 if saved > 0 else 2)
                         self.last_capture_note = f"{w}×{h}"
             finally:
                 _release_strobe()
-                time.sleep(0.45 if self._is_qcom_softisp_sensor(cam) else 0.18)
+                time.sleep(0.25 if self._is_qcom_softisp_sensor(cam) else 0.16)
                 gc.collect()
 
-        # Restore live preview outside self._lock so GTK main thread can acquire self._lock cleanly
-        self._restore_preview_on_main(cam)
+        # Restore live preview asynchronously so viewfinder resumes in parallel with JPEG encoding
+        self._restore_preview_on_main(cam, wait=False)
         return best_frame
 
     def capture_photo(
@@ -1866,12 +1905,14 @@ sys.exit(0 if saved > 0 else 2)
             exif[0x8825] = self.build_gps_ifd(gps_fix)
 
         jpeg_q = 94 if self.resolution == "4208x3120" else 92
+        is_large_still = (img.width * img.height) >= 8_000_000
         try:
             img.save(out_path, format="JPEG", quality=jpeg_q, exif=exif.tobytes())
         finally:
             img.close()
             del img
-            gc.collect()
+            if is_large_still:
+                gc.collect()
 
         exiftool = shutil.which("exiftool")
         if exiftool and cam:
@@ -1902,6 +1943,9 @@ sys.exit(0 if saved > 0 else 2)
         """Noise-robust, brightness-normalized sharpness metric (Tenengrad + Laplacian)."""
         if patch.size == 0:
             return 0.0
+        cv2 = get_cv2()
+        if patch.shape[0] > 220 or patch.shape[1] > 220:
+            patch = patch[::2, ::2]
         gray = cv2.cvtColor(patch, cv2.COLOR_RGB2GRAY) if patch.ndim == 3 else patch
         blur = cv2.GaussianBlur(gray, (3, 3), 0)
         gx = cv2.Sobel(blur, cv2.CV_32F, 1, 0, ksize=3)
@@ -1916,7 +1960,7 @@ sys.exit(0 if saved > 0 else 2)
         roi_norm: tuple[float, float] = (0.5, 0.5),
         mode: Optional[str] = None,
     ) -> Optional[tuple[int, float]]:
-        """Run latency-aware coarse-fine-micro contrast AF sweep with anti-hysteresis settle."""
+        """Run fast coarse + golden-section contrast AF sweep with VCM-aware settle."""
         if not self.focus.available or self._af_running:
             return None
         preset_key = mode if (mode in FOCUS_MODE_PRESETS) else self.focus_mode
@@ -1926,12 +1970,11 @@ sys.exit(0 if saved > 0 else 2)
         span_scale = max(1.0, float(self.focus.max_val - self.focus.min_val) / 1023.0)
         min_pos = max(self.focus.min_val, int(round(int(preset["min_pos"]) * span_scale)))
         max_pos = min(self.focus.max_val, int(round(int(preset["max_pos"]) * span_scale)))
-        coarse_step = max(1, int(round(int(preset["coarse_step"]) * span_scale)))
-        fine_half = max(1, int(round(int(preset["fine_half"]) * span_scale)))
-        fine_step = max(1, int(round(int(preset["fine_step"]) * span_scale)))
-        micro_half = max(1, int(round(int(preset["micro_half"]) * span_scale)))
         micro_step = max(1, int(round(int(preset["micro_step"]) * span_scale)))
         roi_frac = float(preset["roi_frac"])
+        fast_vcm = self._is_qcom_softisp_sensor(self.camera)
+        settle_s = 0.07 if fast_vcm else 0.13
+        frame_wait_delta = 1 if fast_vcm else 2
 
         self._af_running = True
         cache: dict[int, float] = {}
@@ -1948,12 +1991,12 @@ sys.exit(0 if saved > 0 else 2)
                 patch = arr[y0 : min(h, y0 + rh), x0 : min(w, x0 + rw)]
                 return self._compute_focus_score(patch)
 
-            def wait_for_seq(target_seq: int, wait_s: float = 0.65) -> None:
+            def wait_for_seq(target_seq: int, wait_s: float = 0.50) -> None:
                 deadline = time.monotonic() + wait_s
                 while self._frame_seq < target_seq and time.monotonic() < deadline:
                     if self._closing.is_set():
                         return
-                    time.sleep(0.015)
+                    time.sleep(0.012)
 
             def score_at(pos: int, avg_frames: int = 1) -> float:
                 pos_c = max(min_pos, min(max_pos, int(pos)))
@@ -1961,18 +2004,17 @@ sys.exit(0 if saved > 0 else 2)
                     return cache[pos_c]
                 seq0 = self._frame_seq
                 self.focus.set_focus(pos_c)
-                # Wait for VCM mechanical settling + PipeWire/ISP viewfinder latency (~2 rendered frames)
-                time.sleep(0.13)
-                wait_for_seq(seq0 + 2, wait_s=0.45)
+                time.sleep(settle_s)
+                wait_for_seq(seq0 + frame_wait_delta, wait_s=0.35)
                 if self._closing.is_set():
                     return 0.0
-                frame = self.get_latest_frame(min_timestamp=time.monotonic() - 0.08, timeout=0.35)
+                frame = self.get_latest_frame(min_timestamp=time.monotonic() - 0.08, timeout=0.30)
                 if not frame:
                     return 0.0
                 scores = [eval_frame(frame)]
                 for _ in range(max(0, avg_frames - 1)):
                     next_seq = self._frame_seq + 1
-                    wait_for_seq(next_seq, wait_s=0.30)
+                    wait_for_seq(next_seq, wait_s=0.25)
                     f2 = self.get_latest_frame_now()
                     if f2:
                         scores.append(eval_frame(f2))
@@ -1980,9 +2022,11 @@ sys.exit(0 if saved > 0 else 2)
                 cache[pos_c] = sc
                 return sc
 
-            coarse_positions = list(range(min_pos, max_pos + 1, coarse_step))
-            if coarse_positions[-1] != max_pos:
-                coarse_positions.append(max_pos)
+            # Stage 1: 6-point global coarse scan across [min_pos, max_pos]
+            span = max(1, max_pos - min_pos)
+            coarse_n = 6
+            coarse_positions = [int(round(min_pos + span * i / (coarse_n - 1))) for i in range(coarse_n)]
+            coarse_step = max(1, span // (coarse_n - 1))
 
             best_pos = max(min_pos, min(max_pos, self.focus.get_focus() or int(preset["init_pos"])))
             best_score = -1.0
@@ -1994,31 +2038,45 @@ sys.exit(0 if saved > 0 else 2)
                     best_score = sc
                     best_pos = pos
 
-            fine_start = max(min_pos, best_pos - fine_half)
-            fine_end = min(max_pos, best_pos + fine_half)
-            for pos in range(fine_start, fine_end + 1, fine_step):
-                if self._closing.is_set():
-                    return None
-                sc = score_at(pos, avg_frames=1)
-                if sc > best_score:
-                    best_score = sc
-                    best_pos = pos
+            # Stage 2: Golden-section peak refinement within [best_pos - coarse_step, best_pos + coarse_step]
+            lo = max(min_pos, best_pos - coarse_step)
+            hi = min(max_pos, best_pos + coarse_step)
+            tol = max(14, micro_step * 2)
+            inv_phi = 0.61803398875
+            x1 = int(round(hi - (hi - lo) * inv_phi))
+            x2 = int(round(lo + (hi - lo) * inv_phi))
+            s1 = score_at(x1, avg_frames=1)
+            s2 = score_at(x2, avg_frames=1)
+            for p_cand, s_cand in ((x1, s1), (x2, s2)):
+                if s_cand > best_score:
+                    best_score = s_cand
+                    best_pos = p_cand
+            for _ in range(5):
+                if self._closing.is_set() or (hi - lo) <= tol:
+                    break
+                if s1 < s2:
+                    lo = x1
+                    x1, s1 = x2, s2
+                    x2 = int(round(lo + (hi - lo) * inv_phi))
+                    s2 = score_at(x2, avg_frames=1)
+                    if s2 > best_score:
+                        best_score = s2
+                        best_pos = x2
+                else:
+                    hi = x2
+                    x2, s2 = x1, s1
+                    x1 = int(round(hi - (hi - lo) * inv_phi))
+                    s1 = score_at(x1, avg_frames=1)
+                    if s1 > best_score:
+                        best_score = s1
+                        best_pos = x1
 
-            micro_start = max(min_pos, best_pos - micro_half)
-            micro_end = min(max_pos, best_pos + micro_half)
-            for pos in range(micro_start, micro_end + 1, micro_step):
-                if self._closing.is_set():
-                    return None
-                sc = score_at(pos, avg_frames=1)
-                if sc > best_score:
-                    best_score = sc
-                    best_pos = pos
-
-            # Approach final focus from the low side to avoid dw9714 VCM hysteresis
-            approach = max(min_pos, best_pos - 16)
-            if approach < best_pos:
-                self.focus.set_focus(approach)
-                time.sleep(0.06)
+            if not fast_vcm:
+                # Approach final focus from the low side to avoid open-loop dw9714 VCM hysteresis
+                approach = max(min_pos, best_pos - 16)
+                if approach < best_pos:
+                    self.focus.set_focus(approach)
+                    time.sleep(0.06)
             self.focus.set_focus(best_pos)
             return best_pos, best_score
         finally:

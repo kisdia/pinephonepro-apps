@@ -23,7 +23,7 @@ gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Gtk
 
 from . import APP_ID, APP_NAME
-from .color_calib import WB_PRESET_CHOICES
+from .color_calib import WB_PRESET_CHOICES, get_cv2
 from .gps import GPSFix, LocationProvider
 from .hardware import (
     FOCUS_MODE_CHOICES,
@@ -338,6 +338,8 @@ class CameraWindow(Adw.ApplicationWindow):
         if self.cameras:
             self._activate_camera(0)
             self._qr_timer_id = GLib.timeout_add(2000, self._poll_qr_scan)
+            # Preload OpenCV silently in the background once the live viewfinder has started
+            threading.Thread(target=get_cv2, daemon=True).start()
             self._watchdog_timer_id = GLib.timeout_add(3500, self._check_preview_health)
             self._ae_timer_id = GLib.timeout_add(600, self._poll_front_ae)
         else:

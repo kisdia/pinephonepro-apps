@@ -627,6 +627,43 @@ class ViewfinderAspectAndFilenameTests(unittest.TestCase):
         self.assertEqual(still_rgb.shape, (32, 32, 3))
         self.assertGreater(float(still_rgb[:, :, 0].mean()), float(still_rgb[:, :, 1].mean()) + 40.0)
 
+    def test_autofocus_golden_section_converges_fast(self) -> None:
+        cam_519 = CameraInfo(
+            node_name="pw_519",
+            camera_path="/base/camera@1a",
+            label="Rear (imx519)",
+            facing="rear",
+            sensor="imx519",
+        )
+        focus = mock.MagicMock(available=True, min_val=0, max_val=1023, default_val=256)
+        focus.get_focus.return_value = 256
+        calls: list[int] = []
+        focus.set_focus.side_effect = lambda p: calls.append(int(p))
+        pipe = CameraPipeline(
+            flash=mock.MagicMock(available=False),
+            focus=focus,
+            battery=BatteryPowerMonitor(power_supply_dir="/nonexistent"),
+        )
+        pipe.camera = cam_519
+        dummy_frame = (bytes(64 * 64 * 3), 64, 64, 1.0)
+        target_peak = 420
+
+        def _fake_score(_patch):
+            pos = calls[-1] if calls else 256
+            return 100.0 / (1.0 + ((pos - target_peak) / 40.0) ** 2)
+
+        with (
+            mock.patch.object(pipe, "get_latest_frame", return_value=dummy_frame),
+            mock.patch.object(pipe, "_compute_focus_score", side_effect=_fake_score),
+            mock.patch("pinecamera.pipeline.time.sleep", return_value=None),
+        ):
+            res = pipe.autofocus_sweep()
+        self.assertIsNotNone(res)
+        best_pos, _best_score = res
+        self.assertLessEqual(abs(best_pos - target_peak), 20)
+        # Coarse (6) + golden section (~5) + final set_focus (1) <= 13 calls
+        self.assertLessEqual(len(calls), 14)
+
 
 if __name__ == "__main__":
     unittest.main()

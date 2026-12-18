@@ -10,10 +10,7 @@ from typing import Optional
 
 import numpy as np
 
-try:
-    import cv2
-except Exception:
-    cv2 = None
+from .color_calib import get_cv2
 
 ZBAR_LIB_PATH = "/usr/lib/aarch64-linux-gnu/libzbar.so.0"
 # FourCC 'Y800' in little-endian uint32
@@ -65,7 +62,8 @@ class QRScanner:
         self.available = False
         self._lib: Optional[ctypes.CDLL] = None
         self._scanner = None
-        self._cv_detector = cv2.QRCodeDetector() if cv2 is not None else None
+        self._cv_detector = None
+        self._cv_checked = False
         try:
             lib = ctypes.CDLL(lib_path)
             self._configure_ctypes(lib)
@@ -79,7 +77,17 @@ class QRScanner:
                 self._scanner = scanner
                 self.available = True
         except OSError:
-            self.available = self._cv_detector is not None
+            self.available = self._get_cv_detector() is not None
+
+    def _get_cv_detector(self):
+        if not self._cv_checked:
+            self._cv_checked = True
+            try:
+                cv2 = get_cv2()
+                self._cv_detector = cv2.QRCodeDetector() if cv2 is not None else None
+            except Exception:
+                self._cv_detector = None
+        return self._cv_detector
 
     @staticmethod
     def _configure_ctypes(lib: ctypes.CDLL) -> None:
@@ -178,11 +186,15 @@ class QRScanner:
         ).astype(np.uint8)
 
         results = self._scan_gray_zbar(gray)
-        if not aggressive or results or self._cv_detector is None or cv2 is None or self._closed:
+        if not aggressive or results or self._closed:
             return results
+        detector = self._get_cv_detector()
+        if detector is None:
+            return results
+        cv2 = get_cv2()
 
         try:
-            data, _pts, _ = self._cv_detector.detectAndDecode(gray)
+            data, _pts, _ = detector.detectAndDecode(gray)
             if data and data.strip():
                 return [("QR-Code", data.strip())]
             # Contrast-enhanced binary retry for dim or slightly angled QR codes
@@ -190,7 +202,7 @@ class QRScanner:
             results = self._scan_gray_zbar(thresh)
             if results:
                 return results
-            data2, _pts2, _ = self._cv_detector.detectAndDecode(thresh)
+            data2, _pts2, _ = detector.detectAndDecode(thresh)
             if data2 and data2.strip():
                 return [("QR-Code", data2.strip())]
         except Exception:

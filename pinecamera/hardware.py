@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import atexit
+import fcntl
 import glob
 import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import threading
 import time
@@ -831,6 +833,9 @@ class FocusController:
     """VCM autofocus lens controller (dw9714, lc898217xc, etc.) via V4L2 subdevice."""
 
     KNOWN_LENS_PREFIXES = ("dw9714", "lc898217", "ak7375", "gt9764")
+    _VIDIOC_G_CTRL = 0xC008561B
+    _VIDIOC_S_CTRL = 0xC008561C
+    _V4L2_CID_FOCUS_ABSOLUTE = 0x009A090A
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -944,10 +949,20 @@ class FocusController:
             self.available = False
 
     def get_focus(self) -> Optional[int]:
-        """Read current raw focus_absolute value."""
+        """Read current raw focus_absolute value (fast direct V4L2 ioctl with v4l2-ctl fallback)."""
         if not self.available or not self.subdev:
             return None
         with self._lock:
+            try:
+                fd = os.open(self.subdev, os.O_RDWR)
+                try:
+                    buf = bytearray(struct.pack("Ii", self._V4L2_CID_FOCUS_ABSOLUTE, 0))
+                    fcntl.ioctl(fd, self._VIDIOC_G_CTRL, buf)
+                    return int(struct.unpack("Ii", buf)[1])
+                finally:
+                    os.close(fd)
+            except OSError:
+                pass
             try:
                 res = subprocess.run(
                     ["v4l2-ctl", "-d", self.subdev, "--get-ctrl=focus_absolute"],
@@ -964,11 +979,21 @@ class FocusController:
         return None
 
     def set_focus(self, value: int) -> bool:
-        """Set raw focus_absolute value clamped to [min_val, max_val]."""
+        """Set raw focus_absolute value clamped to [min_val, max_val] via fast direct V4L2 ioctl."""
         if not self.available or not self.subdev:
             return False
         clamped = max(self.min_val, min(self.max_val, int(value)))
         with self._lock:
+            try:
+                fd = os.open(self.subdev, os.O_RDWR)
+                try:
+                    buf = bytearray(struct.pack("Ii", self._V4L2_CID_FOCUS_ABSOLUTE, clamped))
+                    fcntl.ioctl(fd, self._VIDIOC_S_CTRL, buf)
+                    return True
+                finally:
+                    os.close(fd)
+            except OSError:
+                pass
             try:
                 res = subprocess.run(
                     ["v4l2-ctl", "-d", self.subdev, f"--set-ctrl=focus_absolute={clamped}"],

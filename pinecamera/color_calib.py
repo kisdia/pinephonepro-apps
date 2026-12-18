@@ -3,10 +3,25 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from typing import Optional
+import threading
+from typing import Any, Optional
 
-import cv2
 import numpy as np
+
+_cv2_mod: Any = None
+_cv2_lock = threading.Lock()
+
+
+def get_cv2() -> Any:
+    """Lazily import OpenCV (~1s on ARM64) so PineCamera reaches live preview without blocking."""
+    global _cv2_mod
+    if _cv2_mod is None:
+        with _cv2_lock:
+            if _cv2_mod is None:
+                import cv2 as _mod
+
+                _cv2_mod = _mod
+    return _cv2_mod
 
 # Row-normalized 3x3 linear-RGB Color Correction Matrix jointly fitted from
 # IMG_20261129_123544.jpg + IMG_20261129_115529.jpg against the printed 24-patch
@@ -118,6 +133,7 @@ def _process_strip(
     ccm: Optional[np.ndarray],
 ) -> None:
     """Transform a horizontal strip via NEON OpenCV LUT + 3x3 CCM in L2-friendly memory."""
+    cv2 = get_cv2()
     chunk = cv2.LUT(rgb_in[y0:y1], _SRGB_TO_LIN_LUT)
     if apply_soft_knee:
         chunk *= gains
@@ -156,6 +172,7 @@ def apply_color_pipeline(
         return np.ascontiguousarray(rgb)
 
     out = np.ascontiguousarray(rgb)
+    cv2 = get_cv2()
     workers = 2 if max_workers is None else max(1, int(max_workers))
     prev_cv_threads = cv2.getNumThreads()
     try:

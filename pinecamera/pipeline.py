@@ -2030,7 +2030,9 @@ sys.exit(0 if saved > 0 else 2)
         micro_step = max(1, int(round(int(preset["micro_step"]) * span_scale)))
         roi_frac = float(preset["roi_frac"])
         fast_vcm = self._is_qcom_softisp_sensor(self.camera)
-        settle_s = 0.07 if fast_vcm else 0.13
+        # QCOM SoftISP + GStreamer queue latency is ~190-215ms (~6 frames at 30fps);
+        # waiting 0.22s + 1 fresh frame guarantees we never score the previous VCM position.
+        settle_s = 0.22 if fast_vcm else 0.14
         frame_wait_delta = 1 if fast_vcm else 2
 
         self._af_running = True
@@ -2128,12 +2130,11 @@ sys.exit(0 if saved > 0 else 2)
                         best_score = s1
                         best_pos = x1
 
-            if not fast_vcm:
-                # Approach final focus from the low side to avoid open-loop dw9714 VCM hysteresis
-                approach = max(min_pos, best_pos - 16)
-                if approach < best_pos:
-                    self.focus.set_focus(approach)
-                    time.sleep(0.06)
+            # Approach final focus from the low side to eliminate VCM mechanical hysteresis
+            approach = max(min_pos, best_pos - 24)
+            if approach < best_pos:
+                self.focus.set_focus(approach)
+                time.sleep(0.05)
             self.focus.set_focus(best_pos)
             return best_pos, best_score
         finally:

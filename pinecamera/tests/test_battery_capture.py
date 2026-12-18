@@ -686,8 +686,8 @@ class ViewfinderAspectAndFilenameTests(unittest.TestCase):
         self.assertIsNotNone(res)
         best_pos, _best_score = res
         self.assertLessEqual(abs(best_pos - target_peak), 20)
-        # Coarse (6) + golden section (~5) + final set_focus (1) <= 13 calls
-        self.assertLessEqual(len(calls), 14)
+        # Coarse (6) + golden section (~7) + anti-hysteresis approach + final set_focus <= 16 calls
+        self.assertLessEqual(len(calls), 16)
 
 
 if __name__ == "__main__":

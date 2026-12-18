@@ -1374,17 +1374,19 @@ sys.exit(0 if saved > 0 else 2)
         cam_path: str,
         width: int,
         height: int,
-        min_warmup: int = 4,
-        max_warmup: int = 10,
-        keep: int = 1,
+        min_warmup: int = 7,
+        max_warmup: int = 14,
+        keep: int = 2,
         first_frame_timeout: float = 5.0,
-        total_timeout: float = 13.0,
+        total_timeout: float = 15.0,
+        focus_subdev: Optional[str] = None,
+        focus_pos: Optional[int] = None,
     ) -> list[np.ndarray]:
         """Capture native full-resolution BGR/RGBA frames via isolated libcamerasrc subprocess (SoftISP)."""
         w_min = max(160, width - 16)
         h_min = max(120, height - 8)
         helper = """
-import json, sys, time, gi
+import fcntl, json, os, struct, sys, time, gi
 gi.require_version("Gst", "1.0")
 gi.require_version("GstVideo", "1.0")
 from gi.repository import Gst, GstVideo
@@ -1393,6 +1395,30 @@ out_dir, cam_path = sys.argv[1], sys.argv[2]
 w_min, w_max, h_min, h_max = int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5]), int(sys.argv[6])
 min_wu, max_wu, keep = int(sys.argv[7]), int(sys.argv[8]), int(sys.argv[9])
 first_to, total_to = float(sys.argv[10]), float(sys.argv[11])
+focus_subdev = sys.argv[12] if len(sys.argv) > 12 else ""
+focus_pos = int(sys.argv[13]) if (len(sys.argv) > 13 and sys.argv[13] != "") else -1
+
+def _reapply_vcm(dev, pos):
+    if not dev or pos < 0 or not os.path.exists(dev):
+        return
+    VIDIOC_S_CTRL = 0xC008561C
+    V4L2_CID_FOCUS_ABSOLUTE = 0x009A090A
+    # Wiggle to a different value first so V4L2 never elides the write when ctrl->val == pos,
+    # and approach from the low side to eliminate VCM mechanical hysteresis after power-on.
+    wiggle = (pos - 24) if pos >= 24 else (pos + 24)
+    try:
+        fd = os.open(dev, os.O_RDWR)
+        try:
+            b1 = bytearray(struct.pack("Ii", V4L2_CID_FOCUS_ABSOLUTE, int(wiggle)))
+            fcntl.ioctl(fd, VIDIOC_S_CTRL, b1)
+            time.sleep(0.03)
+            b2 = bytearray(struct.pack("Ii", V4L2_CID_FOCUS_ABSOLUTE, int(pos)))
+            fcntl.ioctl(fd, VIDIOC_S_CTRL, b2)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+
 pipe = Gst.parse_launch(
     f'libcamerasrc camera-name="{cam_path}" ! '
     f'video/x-raw,format={{BGR,RGBA}},width=[{w_min},{w_max}],height=[{h_min},{h_max}] ! '
@@ -1406,6 +1432,7 @@ got = 0
 saved = 0
 prev_luma = None
 converged = False
+vcm_applied_at_frame = -1
 meta = {"width": w_max, "height": h_max, "stride": w_max * 3, "fmt": "BGR", "saved": 0}
 while saved < keep:
     now = time.monotonic()
@@ -1435,12 +1462,22 @@ while saved < keep:
                 buf_stride = (len(mi.data) // rh) if rh > 0 else rw * bpp
                 meta["stride"] = buf_stride if (buf_stride >= rw * bpp and buf_stride < vi_stride) else vi_stride
         got += 1
+        # Re-apply VCM focus once the sensor and VAF rail are fully awake & streaming
+        if got == 1 and focus_subdev and focus_pos >= 0:
+            _reapply_vcm(focus_subdev, focus_pos)
+            vcm_applied_at_frame = got
         # Sample coarse luma across RGB bytes so SoftISP AE settles before saving
         sample = mi.data[0:len(mi.data):4093]
         luma = (sum(sample) / len(sample)) if sample else 0.0
+        vcm_settled = (vcm_applied_at_frame < 0) or ((got - vcm_applied_at_frame) >= 4)
         if not converged:
-            settled = (got >= min_wu and luma >= 20.0 and prev_luma is not None and abs(luma - prev_luma) < 6.0)
-            if settled or got >= max_wu:
+            ae_settled = (
+                got >= min_wu
+                and 20.0 <= luma <= 185.0
+                and prev_luma is not None
+                and abs(luma - prev_luma) < 6.0
+            )
+            if (ae_settled and vcm_settled) or got >= max_wu:
                 converged = True
             prev_luma = luma
             if not converged:
@@ -1476,6 +1513,8 @@ sys.exit(0 if saved > 0 else 2)
                 str(keep),
                 f"{first_frame_timeout:.2f}",
                 f"{total_timeout:.2f}",
+                str(focus_subdev or ""),
+                "" if focus_pos is None else str(int(focus_pos)),
             ]
             proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             deadline = time.monotonic() + total_timeout + 3.0
@@ -1582,6 +1621,11 @@ sys.exit(0 if saved > 0 else 2)
         with self._lock:
             if self._closing.is_set():
                 return None
+            saved_focus_pos: Optional[int] = None
+            saved_focus_subdev: Optional[str] = None
+            if cam.has_focus and self.focus.available and self.focus.subdev:
+                saved_focus_subdev = self.focus.subdev
+                saved_focus_pos = self.focus.get_focus()
             self._stop_locked()
             time.sleep(0.22 if self._is_qcom_softisp_sensor(cam) else 0.16)
             w, h = map(int, self.resolution.split("x"))
@@ -1609,11 +1653,13 @@ sys.exit(0 if saved > 0 else 2)
                         cam.camera_path,
                         cap_w,
                         cap_h,
-                        min_warmup=4,
-                        max_warmup=10,
+                        min_warmup=7,
+                        max_warmup=14,
                         keep=keep_n,
                         first_frame_timeout=5.0,
-                        total_timeout=13.0,
+                        total_timeout=15.0,
+                        focus_subdev=saved_focus_subdev,
+                        focus_pos=saved_focus_pos,
                     )
                     _release_strobe()
                     if frames:
@@ -1848,6 +1894,17 @@ sys.exit(0 if saved > 0 else 2)
 
         # Restore live preview asynchronously so viewfinder resumes in parallel with JPEG encoding
         self._restore_preview_on_main(cam, wait=False)
+        if saved_focus_pos is not None and cam.has_focus and self.focus.available:
+            def _reapply_preview_focus(pos: int) -> None:
+                time.sleep(0.45)
+                if self._closing.is_set() or self.camera != cam:
+                    return
+                wiggle = (pos - 24) if pos >= 24 else (pos + 24)
+                self.focus.set_focus(wiggle)
+                time.sleep(0.03)
+                self.focus.set_focus(pos)
+
+            threading.Thread(target=_reapply_preview_focus, args=(saved_focus_pos,), daemon=True).start()
         return best_frame
 
     def capture_photo(

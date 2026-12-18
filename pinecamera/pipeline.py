@@ -142,6 +142,7 @@ class CameraPipeline:
         self._qb_wb_gains: Optional[tuple[float, float]] = None
         self._qb_raw_req: Optional[threading.Event] = None
         self._qb_raw_frame: Optional[np.ndarray] = None
+        self._used_direct_libcamera: bool = False
         self._bus_watch_id: Optional[int] = None
         self._crop_elem: Optional[Gst.Element] = None
         self._bal_elem: Optional[Gst.Element] = None
@@ -263,6 +264,25 @@ class CameraPipeline:
         if not camera or not camera.camera_path:
             return False
         return "imx371" in (camera.sensor or "").lower()
+
+    @staticmethod
+    def _fullfov_libcamera_mode(camera: Optional[CameraInfo]) -> Optional[tuple[int, int]]:
+        """Return full-FOV 2x2 binned sensor mode for QCOM SoftISP rear sensors.
+
+        Because libcamera SimplePipeline SoftISP has no hardware scaler, requesting
+        1024x768 or 1280x720 via PipeWire center-crops the sensor (~2.3x zoom)
+        instead of showing full FoV. Streaming the full-FOV binned sensor mode via
+        libcamerasrc and downscaling with videoscale gives 30fps and 100% FoV match
+        with 16MP / 5MP stills.
+        """
+        if not camera or not camera.camera_path:
+            return None
+        s = (camera.sensor or "").lower()
+        if "imx519" in s:
+            return (2320, 1744)
+        if "imx376" in s:
+            return (2584, 1940)
+        return None
 
     @staticmethod
     def _sensor_orientation_videoflip(camera: CameraInfo) -> str:
@@ -426,6 +446,7 @@ class CameraPipeline:
             if device_orientation is not None:
                 self.device_orientation = device_orientation
 
+            fullfov_mode = self._fullfov_libcamera_mode(camera)
             if self._uses_fullsensor_libcamera_preview(camera):
                 self.preview_resolution = "1160x872"
                 w, h = 1160, 872
@@ -445,8 +466,41 @@ class CameraPipeline:
                     f'gtk4paintablesink name=sink sync=false qos=false enable-last-sample=true'
                 )
                 qb_cam_path: Optional[str] = camera.camera_path
+                self._used_direct_libcamera = True
+            elif fullfov_mode is not None:
+                qb_cam_path = None
+                self.preview_resolution = self.preview_resolution_for(self.resolution)
+                w, h = map(int, self.preview_resolution.split("x"))
+                src_w, src_h = fullfov_mode
+                flip_method = self.get_effective_flip_method(camera)
+                out_w, out_h = self._oriented_dimensions(camera, w, h)
+                top, bottom, left, right = self._compute_crop_margins(out_w, out_h, self.zoom)
+                orient_flip = self._sensor_orientation_videoflip(camera)
+                orient_stage = f"videoflip method={orient_flip} ! " if orient_flip != "none" else ""
+                # Match 16:9 stills with a horizontal full-width top/bottom crop before scaling;
+                # for 4:3 stills (including 16MP 4648x3496) keep 100% uncropped full sensor FoV.
+                aspect_crop_stage = ""
+                if (w / h) > 1.55:
+                    crop_h = max(120, int(round(src_w * h / w)) & ~1)
+                    tb_ar = max(0, (src_h - crop_h) // 2) & ~1
+                    if tb_ar > 0:
+                        aspect_crop_stage = f"videocrop top={tb_ar} bottom={tb_ar} ! "
+                pipe_desc = (
+                    f'libcamerasrc camera-name="{camera.camera_path}" name=src ! '
+                    f'video/x-raw,format=RGBA,width=[{src_w - 16},{src_w}],height=[{src_h - 8},{src_h}] ! '
+                    f'{aspect_crop_stage}'
+                    f'videoscale method=0 ! video/x-raw,format=RGBA,width={w},height={h} ! '
+                    f'videobalance name=bal brightness={self.brightness:.3f} contrast={self.contrast:.3f} saturation={self.saturation:.3f} hue={self.hue:.3f} ! '
+                    f'videoflip name=flip method={flip_method} ! '
+                    f'videocrop name=crop top={top} bottom={bottom} left={left} right={right} ! '
+                    f'{orient_stage}'
+                    f'videoconvert ! '
+                    f'gtk4paintablesink name=sink sync=false qos=false enable-last-sample=true'
+                )
+                self._used_direct_libcamera = True
             else:
                 qb_cam_path = None
+                self._used_direct_libcamera = False
                 self.preview_resolution = self.preview_resolution_for(self.resolution)
                 w, h = map(int, self.preview_resolution.split("x"))
                 fps = self.battery.recommended_preview_fps()
@@ -802,7 +856,8 @@ class CameraPipeline:
 
     def _stop_locked(self) -> None:
         """Stop active pipeline assuming self._lock is held."""
-        had_qb = self._qb_src_pipeline is not None
+        had_direct_lc = self._used_direct_libcamera or (self._qb_src_pipeline is not None)
+        self._used_direct_libcamera = False
         self._qb_stop.set()
         if self._qb_src_pipeline is not None:
             try:
@@ -836,7 +891,7 @@ class CameraPipeline:
         self._bal_elem = None
         self._sink_elem = None
         gc.collect()
-        if had_qb:
+        if had_direct_lc:
             self._reset_qcom_camss_media_links()
 
     def stop(self) -> None:
@@ -1856,8 +1911,10 @@ sys.exit(0 if saved > 0 else 2)
         del proc_arr, rgb_arr, rgb_bytes
 
         # Apply the same stream image-orientation tag rotation gtk4paintablesink displays on live preview
-        # (For full-sensor libcamerasrc preview on imx371, orientation flip is already baked into the preview pipeline.)
-        if used_preview_frame and self._uses_fullsensor_libcamera_preview(cam):
+        # (Direct libcamerasrc preview pipelines already bake the sensor orientation flip into the preview.)
+        if used_preview_frame and (
+            self._uses_fullsensor_libcamera_preview(cam) or self._fullfov_libcamera_mode(cam) is not None
+        ):
             display_orient = "rotate-0"
         else:
             display_orient = self.get_display_image_orientation(cam)
@@ -2117,6 +2174,7 @@ sys.exit(0 if saved > 0 else 2)
                     "avenc_aac bitrate=128000 ! aacparse ! queue ! mux. "
                 )
 
+            fullfov_mode = self._fullfov_libcamera_mode(cam)
             if self._uses_fullsensor_libcamera_preview(cam):
                 rec_w, rec_h = 1160, 872
                 flip_method = self.get_effective_flip_method(cam)
@@ -2129,8 +2187,28 @@ sys.exit(0 if saved > 0 else 2)
                     f'caps="video/x-raw,format=RGB,width={rec_w},height={rec_h},framerate=10/1" ! '
                 )
                 qb_cam_path: Optional[str] = cam.camera_path
+                self._used_direct_libcamera = True
+            elif fullfov_mode is not None:
+                qb_cam_path = None
+                src_w, src_h = fullfov_mode
+                orient_flip = self._sensor_orientation_videoflip(cam)
+                orient_stage = f"videoflip method={orient_flip} ! " if orient_flip != "none" else ""
+                aspect_crop_stage = ""
+                if (w / h) > 1.55:
+                    crop_h = max(120, int(round(src_w * h / w)) & ~1)
+                    tb_ar = max(0, (src_h - crop_h) // 2) & ~1
+                    if tb_ar > 0:
+                        aspect_crop_stage = f"videocrop top={tb_ar} bottom={tb_ar} ! "
+                src_stage = (
+                    f'libcamerasrc camera-name="{cam.camera_path}" name=src ! '
+                    f'video/x-raw,format=RGBA,width=[{src_w - 16},{src_w}],height=[{src_h - 8},{src_h}] ! '
+                    f'{aspect_crop_stage}'
+                    f'videoscale method=0 ! video/x-raw,format=RGBA,width={w},height={h} ! '
+                )
+                self._used_direct_libcamera = True
             else:
                 qb_cam_path = None
+                self._used_direct_libcamera = False
                 rec_src_caps = self._src_caps_for(cam, w, h)
                 orient_stage = ""
                 src_stage = (

@@ -593,8 +593,33 @@ class ViewfinderAspectAndFilenameTests(unittest.TestCase):
         )
         self.assertTrue(CameraPipeline._uses_fullsensor_libcamera_preview(cam_371))
         self.assertEqual(CameraPipeline._sensor_orientation_videoflip(cam_371), "counterclockwise")
-        self.assertEqual(cam_371.flip_method("auto", True, "normal"), "horizontal-flip")
-        self.assertEqual(cam_371.flip_method("auto", False, "normal"), "rotate-180")
+        self.assertEqual(cam_371.flip_method("auto", True, "normal"), "vertical-flip")
+        self.assertEqual(cam_371.flip_method("auto", False, "normal"), "none")
+
+        cam_519 = CameraInfo(
+            node_name="pw_519",
+            camera_path="/base/soc@0/cci@ac4a000/i2c-bus@0/camera@1a",
+            label="Rear Camera (imx519)",
+            facing="rear",
+            sensor="imx519",
+            sensor_rotation=90,
+            supported_resolutions=["1280x720", "2320x1744", "4648x3496"],
+            default_resolution="1280x720",
+        )
+        self.assertEqual(CameraPipeline._fullfov_libcamera_mode(cam_519), (2320, 1744))
+        pipe_rear = CameraPipeline(
+            flash=mock.MagicMock(available=False),
+            focus=mock.MagicMock(available=False),
+            battery=BatteryPowerMonitor(power_supply_dir="/nonexistent"),
+        )
+        launched_rear: list[str] = []
+        with mock.patch.object(pipe_rear, "_launch_pipeline", side_effect=lambda d, **_: launched_rear.append(d)):
+            pipe_rear.start_preview(cam_519, resolution="4648x3496")
+        self.assertEqual(pipe_rear.preview_resolution, "1024x768")
+        self.assertIn("libcamerasrc", launched_rear[0])
+        self.assertIn("width=[2304,2320],height=[1736,1744]", launched_rear[0])
+        self.assertIn("videoscale method=0", launched_rear[0])
+        self.assertIn("videoflip method=counterclockwise", launched_rear[0])
 
         pipe = CameraPipeline(
             flash=mock.MagicMock(available=False),
